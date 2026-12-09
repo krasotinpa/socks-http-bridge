@@ -144,18 +144,34 @@ def is_tray(commandline: str) -> bool:
     return "-m socks_http_bridge" in commandline and "--tray" in commandline
 
 
-def shortcut_needs_recreate(startup_dir: Path, pythonw: Path) -> bool:
-    """Read-only plan: does the app shortcut need (re)creating?"""
+def bundled_icon(root: Path) -> Path:
+    """The bundled bridge.ico inside an installed source tree (issue #68).
+
+    Lives in the same assets dir the tray resolves its PNGs from, relative
+    to the tree root -- a dev checkout and a hosted app dir both work.
+    """
+    return root / "src" / "socks_http_bridge" / "assets" / "bridge.ico"
+
+
+def shortcut_needs_recreate(startup_dir: Path, pythonw: Path,
+                            icon: Path) -> bool:
+    """Read-only plan: does the app shortcut need (re)creating?
+
+    A shortcut with the right target/arguments but a missing or foreign
+    icon needs one recreation (WScript.Shell reads an unset icon as ',0').
+    """
     info = autostart.inspect_shortcut(startup_dir)
     correct = (info is not None and Path(info.target) == pythonw
-               and info.arguments == TRAY_ARGUMENTS)
+               and info.arguments == TRAY_ARGUMENTS
+               and info.icon_location == f"{icon},0")
     return not correct
 
 
-def switch_startup_shortcut(startup_dir: Path, pythonw: Path) -> None:
-    if shortcut_needs_recreate(startup_dir, pythonw):
+def switch_startup_shortcut(startup_dir: Path, pythonw: Path,
+                            icon: Path) -> None:
+    if shortcut_needs_recreate(startup_dir, pythonw, icon):
         lnk = autostart.create_shortcut(
-            startup_dir, pythonw, arguments=TRAY_ARGUMENTS)
+            startup_dir, pythonw, arguments=TRAY_ARGUMENTS, icon=icon)
         print(f"Created Startup shortcut: {lnk}")
     else:
         print("Startup shortcut already correct; skipping.")
@@ -211,10 +227,10 @@ def _load_config() -> Config:
 
 def _print_plan(sync_cmd: list[str], tray: list[Proc],
                 startup: Path, pythonw: Path,
-                address: tuple[str, int]) -> None:
+                address: tuple[str, int], icon: Path) -> None:
     print("dry-run: planning only, no changes will be made")
     print(f"  would run: {' '.join(sync_cmd)}")
-    if shortcut_needs_recreate(startup, pythonw):
+    if shortcut_needs_recreate(startup, pythonw, icon):
         print(f"  would create Startup shortcut {autostart.SHORTCUT_NAME} "
               f"-> {pythonw} {TRAY_ARGUMENTS}")
     else:
@@ -232,6 +248,7 @@ def install(repo_root: Path, *, startup_dir: Path | None = None,
     """Run the install; return the process exit code (0 = success)."""
     startup = _startup_dir() if startup_dir is None else startup_dir
     pythonw = repo_root / ".venv" / "Scripts" / "pythonw.exe"
+    icon = bundled_icon(repo_root)
     uv = find_uv()
     sync_cmd = [uv, "sync"]
     if KNOWN_PYTHON.is_file():
@@ -243,7 +260,7 @@ def install(repo_root: Path, *, startup_dir: Path | None = None,
     # (Windows rejects connect() to 0.0.0.0/:: with WinError 10049).
     address = connect_target(parse_address(cfg.listeners[0], "listeners"))
     if dry_run:
-        _print_plan(sync_cmd, tray, startup, pythonw, address)
+        _print_plan(sync_cmd, tray, startup, pythonw, address, icon)
         return 0
 
     # 1. Sync first: a broken sync aborts before the shortcut is touched
@@ -255,7 +272,7 @@ def install(repo_root: Path, *, startup_dir: Path | None = None,
             f"uv sync failed (exit {result.returncode}): "
             f"{result.stderr.strip() or result.stdout.strip()}")
     # 2. Create the Startup shortcut if it is missing or stale.
-    switch_startup_shortcut(startup, pythonw)
+    switch_startup_shortcut(startup, pythonw, icon)
     # 3. Launch the tray unless it is already up (mutex guards anyway).
     if tray:
         print(f"Tray already running (PID {tray[0].pid}); skipping launch "
@@ -550,7 +567,7 @@ def install_hosted(*, source_tarball: Path, app_dir: Path,
         marker_out = {"channel": eff_channel}
         marker_out["version" if eff_channel == "stable" else "sha"] = target
         write_marker(app_dir, marker_out)
-        switch_startup_shortcut(startup, pythonw)
+        switch_startup_shortcut(startup, pythonw, bundled_icon(app_dir))
         # 6. Launch unless a foreign tray holds the single-instance mutex.
         if not launch:
             print("Another tray instance holds the single-instance mutex; "

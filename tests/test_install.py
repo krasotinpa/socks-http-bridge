@@ -73,8 +73,8 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             return _cp(cmd, r.sync_rc, stderr="sync boom" if r.sync_rc else "")
         return _cp(cmd, 0)
 
-    def fake_switch(startup_dir: Path, pythonw: Path) -> None:
-        r.events.append(("switch", startup_dir, pythonw))
+    def fake_switch(startup_dir: Path, pythonw: Path, icon: Path) -> None:
+        r.events.append(("switch", startup_dir, pythonw, icon))
 
     def fake_spawn(pythonw: Path, repo_root: Path) -> None:
         r.events.append(("spawn", pythonw, repo_root))
@@ -207,13 +207,15 @@ def test_switch_creates_app_shortcut_and_leaves_others_alone(
              "C:\\tools\\socks-http-bridge\\bridge.py")
     make_lnk(startup / "Telegram.lnk", "C:\\Telegram\\Telegram.exe",
              "-autostart")
-    install.switch_startup_shortcut(startup, pythonw)
+    icon = tmp_path / "bridge.ico"
+    install.switch_startup_shortcut(startup, pythonw, icon)
     assert (startup / "OtherBridge.lnk").is_file()  # no cutover: untouched
     assert (startup / "Telegram.lnk").is_file()  # unrelated .lnk untouched
     info = autostart.inspect_shortcut(startup)
     assert info is not None
     assert info.target == str(pythonw)
     assert info.arguments == TRAY_ARGUMENTS
+    assert info.icon_location == f"{icon},0"
 
 
 def test_switch_idempotent_when_shortcut_already_correct(
@@ -222,9 +224,11 @@ def test_switch_idempotent_when_shortcut_already_correct(
     startup.mkdir()
     pythonw = tmp_path / "pythonw.exe"
     pythonw.touch()
-    lnk = autostart.create_shortcut(startup, pythonw, arguments=TRAY_ARGUMENTS)
+    icon = tmp_path / "bridge.ico"
+    lnk = autostart.create_shortcut(startup, pythonw, arguments=TRAY_ARGUMENTS,
+                                  icon=icon)
     before = lnk.stat().st_mtime_ns
-    install.switch_startup_shortcut(startup, pythonw)
+    install.switch_startup_shortcut(startup, pythonw, icon)
     assert lnk.stat().st_mtime_ns == before  # not rewritten
     info = autostart.inspect_shortcut(startup)
     assert info is not None and info.arguments == TRAY_ARGUMENTS
@@ -236,7 +240,7 @@ def test_switch_overwrites_stale_app_shortcut(tmp_path: Path) -> None:
     pythonw = tmp_path / "pythonw.exe"
     pythonw.touch()
     autostart.create_shortcut(startup, pythonw)  # default args, no --tray
-    install.switch_startup_shortcut(startup, pythonw)
+    install.switch_startup_shortcut(startup, pythonw, tmp_path / "bridge.ico")
     info = autostart.inspect_shortcut(startup)
     assert info is not None
     assert info.target == str(pythonw)
@@ -432,6 +436,10 @@ def test_hosted_fresh_install_end_to_end(
     assert rc == 0
     kinds = [e[0] for e in hosted.events]
     assert kinds == ["extract", "run", "switch", "spawn", "verify"]
+    switch = [e for e in hosted.events if e[0] == "switch"]
+    assert switch == [("switch", hosted.startup,
+                       app / ".venv" / "Scripts" / "pythonw.exe",
+                       install.bundled_icon(app))]
     sync = next(e for e in hosted.events if e[0] == "run")
     assert sync[1][1] == "sync" and sync[2] == app  # sync runs in the app dir
     assert (app / "pyproject.toml").is_file()
@@ -873,3 +881,75 @@ def test_hosted_dry_run_survives_missing_uv_and_reports_state(
     out = capsys.readouterr().out.lower()
     assert "uv: not found" in out
     assert "python:" in out and "tray:" in out
+
+
+# --- Startup shortcut icon (issue #68) ---
+
+def test_switch_recreates_shortcut_missing_icon_once(tmp_path: Path) -> None:
+    # A pre-existing shortcut with the right target/arguments but no icon
+    # is recreated exactly once; afterwards it is left alone.
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    pythonw = tmp_path / "pythonw.exe"
+    pythonw.touch()
+    icon = tmp_path / "bridge.ico"
+    autostart.create_shortcut(startup, pythonw, arguments=TRAY_ARGUMENTS)
+    lnk = startup / autostart.SHORTCUT_NAME
+    before = lnk.stat().st_mtime_ns
+
+    install.switch_startup_shortcut(startup, pythonw, icon)
+
+    info = autostart.inspect_shortcut(startup)
+    assert info is not None and info.icon_location == f"{icon},0"
+    assert lnk.stat().st_mtime_ns != before
+    after = lnk.stat().st_mtime_ns
+    install.switch_startup_shortcut(startup, pythonw, icon)
+    assert lnk.stat().st_mtime_ns == after
+
+
+def test_switch_recreates_shortcut_with_foreign_icon(tmp_path: Path) -> None:
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    pythonw = tmp_path / "pythonw.exe"
+    pythonw.touch()
+    icon = tmp_path / "bridge.ico"
+    autostart.create_shortcut(startup, pythonw, arguments=TRAY_ARGUMENTS,
+                              icon=tmp_path / "other.ico")
+
+    install.switch_startup_shortcut(startup, pythonw, icon)
+
+    info = autostart.inspect_shortcut(startup)
+    assert info is not None and info.icon_location == f"{icon},0"
+
+
+def test_dry_run_plan_agrees_with_icon_comparison(
+        rig: SimpleNamespace, capsys: pytest.CaptureFixture[str]) -> None:
+    # The plan's create/skip decision includes the icon: a shortcut
+    # missing it is planned for recreation, a correct one for skip.
+    icon = install.bundled_icon(rig.repo)
+    autostart.create_shortcut(rig.startup, rig.pythonw,
+                              arguments=TRAY_ARGUMENTS)
+    install.install(rig.repo, startup_dir=rig.startup, dry_run=True)
+    assert "would create Startup shortcut" in capsys.readouterr().out
+
+    autostart.create_shortcut(rig.startup, rig.pythonw,
+                              arguments=TRAY_ARGUMENTS, icon=icon)
+    install.install(rig.repo, startup_dir=rig.startup, dry_run=True)
+    assert "Startup shortcut already correct; would skip" in \
+        capsys.readouterr().out
+
+
+def test_install_passes_bundled_icon_to_switch(rig: SimpleNamespace) -> None:
+    install.install(rig.repo, startup_dir=rig.startup)
+    switch = [e for e in rig.events if e[0] == "switch"]
+    assert switch == [("switch", rig.startup, rig.pythonw,
+                       install.bundled_icon(rig.repo))]
+
+
+def test_bundled_icon_lives_in_the_tray_asset_dir() -> None:
+    # Same assets dir the tray resolves its PNGs from (importlib.resources):
+    # dev checkout and hosted app dir both work without hardcoded paths.
+    from importlib import resources
+    tray_assets = resources.files("socks_http_bridge").joinpath("assets")
+    assert install.bundled_icon(REPO_ROOT) == \
+        Path(str(tray_assets.joinpath("bridge.ico")))
