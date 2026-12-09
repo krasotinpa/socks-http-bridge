@@ -226,7 +226,7 @@ def test_apply_writes_real_lnk_with_tray_target(
     assert shell.restart_event.wait(5)
     lnk = startup / autostart.SHORTCUT_NAME
     assert lnk.is_file()
-    target, arguments, _ = read_lnk(lnk)
+    target, arguments, _, _ = read_lnk(lnk)
     assert target == str(PYTHONW)
     assert arguments == TRAY_ARGS
     assert _saved(tmp_path)["autostart"] is True
