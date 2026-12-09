@@ -172,3 +172,245 @@ jobs:
             $_.CommandLine -like '*--tray*' -and $_.CommandLine -like "*$env:BRIDGE_INSTALL_DIR*"
           } | ForEach-Object { taskkill /F /PID $_.ProcessId }
           exit 0
+
+  # Issue #73 (spec #71): the optional portable Go edition (ADR-0005).
+  # One module at go/; Python jobs above are unchanged. The exe smokes run
+  # in isolated runner folders from an alternate working directory (first
+  # run + folder move) — never against a live Bridge. Cross-edition
+  # contention runs both launch orders on the isolated runner; hermetic
+  # mutex tests plus the tray.py name-identity test pin the guard itself.
+  go-checks:
+    name: go checks (windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test ./...
+      - name: Build console-free tray exe
+        run: go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
+
+      - name: Portable exe smoke (isolated folder, alternate cwd)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-portable'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          New-Item -ItemType Directory -Force -Path $cwd | Out-Null
+          Copy-Item .\bridge-tray.exe (Join-Path $dir 'bridge-tray.exe')
+          $exe = Join-Path $dir 'bridge-tray.exe'
+          $cfg = Join-Path $dir 'config.json'
+          $log = Join-Path $dir 'bridge.log'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not ((Test-Path $cfg) -and (Test-Path $log))) {
+            $p.Refresh()
+            if ($p.HasExited) { throw "tray exited early (code $($p.ExitCode)) before creating portable state" }
+            if ((Get-Date) -gt $deadline) { throw 'portable Config/log not created within 60 s' }
+            Start-Sleep -Milliseconds 250
+          }
+          $p.Refresh()
+          if ($p.HasExited) { throw 'tray did not stay running after first-run state appeared' }
+          $json = Get-Content $cfg -Raw | ConvertFrom-Json
+          if (@($json.listeners)[0] -ne '127.0.0.1:8118' -or $json.upstream -ne '127.0.0.1:9090') {
+            throw "unexpected first-run defaults: $($json | ConvertTo-Json -Compress)"
+          }
+          if ((Get-Item $log).Length -eq 0) { throw 'first-run log is empty' }
+          Stop-Process -Id $p.Id -Force
+          Write-Host 'portable exe smoke passed'
+
+      # AC1 (#73): the folder is movable — state follows the exe, and an
+      # existing Config is never reset to defaults after the move.
+      - name: Portable exe smoke (folder move preserves state)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-portable'
+          $moved = Join-Path $env:RUNNER_TEMP 'bridge-portable-moved'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          # Non-default values: a reset to defaults after the move must fail.
+          Set-Content -Path (Join-Path $dir 'config.json') -Encoding ascii -Value '{"listeners": ["127.0.0.1:9118"], "upstream": "127.0.0.1:9119"}'
+          $cfgBefore = [IO.File]::ReadAllBytes((Join-Path $dir 'config.json'))
+          Move-Item -Path $dir -Destination $moved
+          if (Test-Path $dir) { throw 'the old folder still exists after the move' }
+          $exe = Join-Path $moved 'bridge-tray.exe'
+          $cfg = Join-Path $moved 'config.json'
+          $log = Join-Path $moved 'bridge.log'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not ((Test-Path $log) -and ((Get-Content $log -Raw) -match '9118'))) {
+            $p.Refresh()
+            if ($p.HasExited) { throw "tray exited early (code $($p.ExitCode)) after the folder move" }
+            if ((Get-Date) -gt $deadline) { throw 'moved tray did not log its startup within 60 s' }
+            Start-Sleep -Milliseconds 250
+          }
+          $p.Refresh()
+          if ($p.HasExited) { throw 'moved tray did not stay running' }
+          $cfgAfter = [IO.File]::ReadAllBytes($cfg)
+          if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) {
+            throw 'Config changed after the folder move (reset to defaults?)'
+          }
+          $json = Get-Content $cfg -Raw | ConvertFrom-Json
+          if (@($json.listeners)[0] -ne '127.0.0.1:9118' -or $json.upstream -ne '127.0.0.1:9119') {
+            throw "moved Config lost its values: $($json | ConvertTo-Json -Compress)"
+          }
+          if ((Get-Content $log -Raw) -notmatch '8118') { throw 'pre-move log content did not move with the folder' }
+          Stop-Process -Id $p.Id -Force
+          Write-Host 'folder-move smoke passed'
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.13"
+      - name: Sync Python edition (for cross-edition contention)
+        working-directory: .
+        env:
+          UV_PYTHON: "3.13"
+        run: uv sync --locked
+
+      # AC3 (#73), order 1: Python incumbent, Go second. The Go-second
+      # shows a blocking MessageBox; close it via FindWindowW + WM_CLOSE
+      # (headless fallback: timeout + kill), then assert the incumbent is
+      # untouched and the second instance created no state.
+      - name: Cross-edition contention (Python first, Go second)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -Namespace CI -Name Win -MemberDefinition @'
+          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+          [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+          '@
+          $root = $env:GITHUB_WORKSPACE
+          $pyDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-py'
+          $goDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-go1'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          New-Item -ItemType Directory -Force -Path $pyDir, $goDir, $cwd | Out-Null
+          $pyCfg = Join-Path $pyDir 'config.json'
+          $pyLog = Join-Path $pyDir 'py.log'
+          Set-Content -Path $pyCfg -Encoding ascii -Value '{"listeners": ["127.0.0.1:8118"], "upstream": "127.0.0.1:9090"}'
+          $pyExe = Join-Path $root '.venv\Scripts\python.exe'
+          $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(90)
+            $bound = $false
+            while (-not $bound) {
+              $py.Refresh()
+              if ($py.HasExited) { throw "Python incumbent exited early (code $($py.ExitCode))" }
+              try {
+                $c = New-Object Net.Sockets.TcpClient
+                $c.Connect('127.0.0.1', 8118)
+                $c.Close()
+                $bound = $true
+              } catch {
+                if ((Get-Date) -gt $deadline) { throw 'Python incumbent did not bind 8118 within 90 s' }
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            $cfgBefore = [IO.File]::ReadAllBytes($pyCfg)
+            Copy-Item (Join-Path $root 'go\bridge-tray.exe') (Join-Path $goDir 'bridge-tray.exe')
+            $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
+            $hwnd = [IntPtr]::Zero
+            $deadline = (Get-Date).AddSeconds(60)
+            while ($hwnd -eq [IntPtr]::Zero) {
+              $g.Refresh()
+              if ($g.HasExited) { break }
+              $hwnd = [CI.Win]::FindWindowW('#32770', 'Socks HTTP Bridge')
+              if ($hwnd -eq [IntPtr]::Zero) {
+                if ((Get-Date) -gt $deadline) { break }
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if ($hwnd -ne [IntPtr]::Zero) {
+              [CI.Win]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+              if (-not $g.WaitForExit(15000)) { Stop-Process -Id $g.Id -Force }
+              $g.Refresh()
+              if ($g.ExitCode -ne 1) { throw "Go-second exit code $($g.ExitCode), want 1" }
+              Write-Host 'Go-second showed the blocking explanation and exited 1'
+            } else {
+              if (-not $g.HasExited) { Stop-Process -Id $g.Id -Force }
+              $g.WaitForExit(10000) | Out-Null
+              Write-Host 'MessageBox not observable on this runner; Go-second killed (message pinned by hermetic tests)'
+            }
+            $py.Refresh()
+            if ($py.HasExited) { throw 'Python incumbent died during the Go-second launch' }
+            $cfgAfter = [IO.File]::ReadAllBytes($pyCfg)
+            if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Python incumbent Config changed' }
+            try {
+              $c = New-Object Net.Sockets.TcpClient
+              $c.Connect('127.0.0.1', 8118)
+              $c.Close()
+            } catch { throw 'Python incumbent no longer serves 8118' }
+            if (Test-Path (Join-Path $goDir 'config.json')) { throw 'Go-second created a Config' }
+            if (Test-Path (Join-Path $goDir 'bridge.log')) { throw 'Go-second created a log' }
+            if (Get-Process bridge-tray -ErrorAction SilentlyContinue) { throw 'a Go tray is still running' }
+            Write-Host 'cross-edition contention (Python first) passed'
+          } finally {
+            Stop-Process -Id $py.Id -Force -ErrorAction SilentlyContinue
+            Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+
+      # AC3 (#73), order 2: Go incumbent, Python second. Python-second is
+      # log-only (tray.py): it explains in its own log and exits 0 without
+      # binding or touching the incumbent.
+      - name: Cross-edition contention (Go first, Python second)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
+          $goDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-go2'
+          $pyDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-py2'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          New-Item -ItemType Directory -Force -Path $goDir, $pyDir, $cwd | Out-Null
+          Copy-Item (Join-Path $root 'go\bridge-tray.exe') (Join-Path $goDir 'bridge-tray.exe')
+          $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
+          try {
+            $cfg = Join-Path $goDir 'config.json'
+            $log = Join-Path $goDir 'bridge.log'
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not ((Test-Path $cfg) -and (Test-Path $log))) {
+              $g.Refresh()
+              if ($g.HasExited) { throw "Go incumbent exited early (code $($g.ExitCode))" }
+              if ((Get-Date) -gt $deadline) { throw 'Go incumbent did not create portable state within 60 s' }
+              Start-Sleep -Milliseconds 250
+            }
+            $cfgBefore = [IO.File]::ReadAllBytes($cfg)
+            $pyCfg = Join-Path $pyDir 'config.json'
+            $pyLog = Join-Path $pyDir 'py.log'
+            Set-Content -Path $pyCfg -Encoding ascii -Value '{"listeners": ["127.0.0.1:8118"], "upstream": "127.0.0.1:9090"}'
+            $pyExe = Join-Path $root '.venv\Scripts\python.exe'
+            $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
+            if (-not $py.WaitForExit(60000)) {
+              Stop-Process -Id $py.Id -Force
+              throw 'Python-second did not exit within 60 s (log-only exit expected)'
+            }
+            if ($py.ExitCode -ne 0) { throw "Python-second exit code $($py.ExitCode), want 0" }
+            if ((Get-Content $pyLog -Raw) -notmatch 'Another Bridge instance is already running; exiting') {
+              throw 'Python-second did not log the contention explanation'
+            }
+            $g.Refresh()
+            if ($g.HasExited) { throw 'Go incumbent died during the Python-second launch' }
+            $cfgAfter = [IO.File]::ReadAllBytes($cfg)
+            if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Go incumbent Config changed' }
+            if (@(Get-Process bridge-tray -ErrorAction SilentlyContinue).Count -ne 1) { throw 'more than one Go tray is running' }
+            Write-Host 'cross-edition contention (Go first) passed'
+          } finally {
+            Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Stop any leftover smoke tray (best effort)
+        if: always()
+        shell: powershell
+        run: |
+          Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-CimInstance Win32_Process | Where-Object {
+            $_.CommandLine -like '*socks_http_bridge*--tray*' -and $_.CommandLine -like '*bridge-cross-*'
+          } | ForEach-Object { taskkill /F /PID $_.ProcessId }
+          exit 0
