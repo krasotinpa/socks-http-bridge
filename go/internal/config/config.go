@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -48,6 +50,35 @@ func ParseAddress(value, name string) (string, int, error) {
 	return host, port, nil
 }
 
+var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// endpointKey checks syntax (never DNS or bind availability) and normalizes duplicates.
+func endpointKey(value, field string) (string, error) {
+	host, port, err := ParseAddress(value, field)
+	if err != nil {
+		return "", err
+	}
+	raw := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		raw = host[1 : len(host)-1]
+	}
+	if ip, err := netip.ParseAddr(raw); err == nil && (raw == host || ip.Is6()) {
+		host = ip.String()
+	} else {
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		invalid := fmt.Errorf("%s: %q needs a valid hostname or IP address", field, value)
+		if len(host) > 253 || (strings.Contains(host, ".") && strings.Trim(host, "0123456789.") == "") {
+			return "", invalid
+		}
+		for _, label := range strings.Split(host, ".") {
+			if !hostLabel.MatchString(label) {
+				return "", invalid
+			}
+		}
+	}
+	return host + ":" + strconv.Itoa(port), nil
+}
+
 // Validate reports the first invalid setting with a user-readable message.
 func (c Config) Validate() error {
 	if len(c.Listeners) == 0 {
@@ -56,17 +87,16 @@ func (c Config) Validate() error {
 	// Dedup on the parsed address so 8118 and 08118 are one Listener.
 	seen := make(map[string]bool)
 	for _, listener := range c.Listeners {
-		host, port, err := ParseAddress(listener, "listeners")
+		key, err := endpointKey(listener, "listeners")
 		if err != nil {
 			return err
 		}
-		key := host + ":" + strconv.Itoa(port)
 		if seen[key] {
 			return fmt.Errorf("duplicate Listener %q in listeners", listener)
 		}
 		seen[key] = true
 	}
-	_, _, err := ParseAddress(c.Upstream, "upstream")
+	_, err := endpointKey(c.Upstream, "upstream")
 	return err
 }
 
@@ -107,5 +137,22 @@ func (c Config) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	// Never truncate the active Config: replace it only with a complete, closed sibling.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(append(data, '\n'))
+	if err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
 }

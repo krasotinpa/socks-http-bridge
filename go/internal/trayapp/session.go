@@ -2,6 +2,8 @@ package trayapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"time"
@@ -12,18 +14,46 @@ import (
 )
 
 // Command names the clicked menu item, not an inversion of the last Probe.
-type Command bool
+type Command uint8
 
 const (
-	Stop  Command = false
-	Start Command = true
+	Stop Command = iota
+	Start
+	Settings
 )
+
+// Apply submits a draft to the session that owns the serving Listeners.
+type Apply func(draft config.Config, confirmed bool) error
+
+var ErrConfirmRestart = errors.New("Applying these settings will restart the Listeners and drop active Tunnels. Apply anyway?")
+
+type applyRequest struct {
+	draft     config.Config
+	confirmed bool
+	reply     chan error
+}
+
+func (r applyRequest) commit(current config.Config, active bool, path string) (changed bool, err error) {
+	if err := r.draft.Validate(); err != nil {
+		return false, err
+	}
+	if slices.Equal(current.Listeners, r.draft.Listeners) && current.Upstream == r.draft.Upstream {
+		return false, nil
+	}
+	if active && !r.confirmed {
+		return false, ErrConfirmRestart
+	}
+	if err := r.draft.Save(path); err != nil {
+		return false, fmt.Errorf("Cannot save Config %s: %w", path, err)
+	}
+	return true, nil
+}
 
 // Session runs until Exit cancels ctx. One loop owns Start/Stop, retries and
 // snapshots so a stale Probe cannot override a user Stop or restart a Tunnel.
 type Session func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status))
 
-func session(cfg config.Config, log *applog.Logger) Session {
+func session(cfg config.Config, path string, edit func(config.Config, Apply), log *applog.Logger) Session {
 	return func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status)) {
 		type listener struct {
 			net.Listener
@@ -41,6 +71,18 @@ func session(cfg config.Config, log *applog.Logger) Session {
 		}
 		defer stop()
 		desired := Start
+		requests := make(chan applyRequest)
+		apply := func(draft config.Config, confirmed bool) error {
+			draft.Listeners = slices.Clone(draft.Listeners)
+			r := applyRequest{draft, confirmed, make(chan error, 1)}
+			select {
+			case requests <- r:
+				return <-r.reply
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		var editorDone chan struct{}
 		var previous Status
 		for ctx.Err() == nil {
 			var s Status
@@ -80,7 +122,29 @@ func session(cfg config.Config, log *applog.Logger) Session {
 				case <-ctx.Done():
 					return
 				case <-ticks:
+				case r := <-requests:
+					changed, err := r.commit(cfg, desired == Start, path)
+					if !changed {
+						r.reply <- err
+						continue
+					}
+					stop()
+					cfg = r.draft
+					r.reply <- nil
 				case next := <-commands:
+					if next == Settings {
+						if editorDone != nil {
+							select {
+							case <-editorDone:
+							default:
+								continue
+							}
+						}
+						draft := config.Config{Listeners: slices.Clone(cfg.Listeners), Upstream: cfg.Upstream}
+						editorDone = make(chan struct{})
+						go func(done chan struct{}) { defer close(done); edit(draft, apply) }(editorDone)
+						continue
+					}
 					if next == desired {
 						continue
 					}
