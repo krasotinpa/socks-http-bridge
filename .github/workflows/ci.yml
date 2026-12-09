@@ -200,12 +200,35 @@ jobs:
       - name: Build console-free tray exe
         run: go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
 
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.13"
+      - name: Sync Python edition (for cross-edition contention)
+        working-directory: .
+        env:
+          UV_PYTHON: "3.13"
+        run: uv sync --locked
+
       - name: Allocate private loopback fixtures
         shell: powershell
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tests
         run: |
+          $peerDir = Join-Path $env:RUNNER_TEMP 'portable-peer'
+          New-Item -ItemType Directory -Path $peerDir | Out-Null
+          $python = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $script = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_smoke_peer.py'
+          $peer = Start-Process $python -ArgumentList "`"$script`"" -WorkingDirectory $peerDir -PassThru
+          $ready = Join-Path $peerDir 'port'
+          $deadline = (Get-Date).AddSeconds(30)
+          while (-not (Test-Path $ready)) {
+            if ($peer.HasExited -or (Get-Date) -gt $deadline) { throw 'controlled Upstream did not start' }
+            Start-Sleep -Milliseconds 100
+          }
+          "CI_UPSTREAM_PORT=$([int](Get-Content $ready))" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
           $sockets = @()
           try {
-            foreach ($name in 'LISTENER','MOVED','UPSTREAM') {
+            foreach ($name in 'LISTENER','MOVED') {
               $s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
               $s.Start(); $sockets += $s
               "CI_${name}_PORT=$($s.LocalEndpoint.Port)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
@@ -250,8 +273,8 @@ jobs:
             do {
               if ($p.HasExited -or (Get-Date) -gt $deadline) { throw 'portable HTTP Listener did not serve' }
               Start-Sleep -Milliseconds 250
-              $status = curl.exe --max-time 3 -s -o NUL -w '%{http_code}' --proxy "http://127.0.0.1:$env:CI_LISTENER_PORT" http://fixture.invalid/
-            } until ($status -eq '502')
+              $body = curl.exe --max-time 3 -fs --proxy "http://127.0.0.1:$env:CI_LISTENER_PORT" http://fixture.invalid/
+            } until ($LASTEXITCODE -eq 0 -and $body -ceq 'portable-smoke-ok')
             if ((Get-Item $log).Length -eq 0) { throw 'portable log is empty' }
           } finally { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
           Write-Host 'portable exe smoke passed'
@@ -295,15 +318,6 @@ jobs:
           if ((Get-Content $log -Raw) -notmatch "listeners=\[127\.0\.0\.1:$env:CI_LISTENER_PORT\]") { throw 'pre-move log content did not move with the folder' }
           Stop-Process -Id $p.Id -Force
           Write-Host 'folder-move smoke passed'
-
-      - uses: astral-sh/setup-uv@v10.3.3
-        with:
-          python-version: "3.13"
-      - name: Sync Python edition (for cross-edition contention)
-        working-directory: .
-        env:
-          UV_PYTHON: "3.13"
-        run: uv sync --locked
 
       # AC3 (#73), order 1: Python incumbent, Go second. The Go-second
       # shows a blocking MessageBox; close it via FindWindowW + WM_CLOSE
@@ -441,6 +455,8 @@ jobs:
         if: always()
         shell: powershell
         run: |
+          $peerDir = Join-Path $env:RUNNER_TEMP 'portable-peer'
+          if (Test-Path $peerDir) { New-Item -ItemType File -Force (Join-Path $peerDir 'stop') | Out-Null }
           Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-CimInstance Win32_Process | Where-Object {
             $_.CommandLine -like '*socks_http_bridge*--tray*' -and $_.CommandLine -like '*bridge-cross-*'

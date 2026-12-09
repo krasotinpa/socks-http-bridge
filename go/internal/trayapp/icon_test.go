@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/krasotinpa/socks-http-bridge/go/internal/config"
 )
 
 func checkGlyph(t *testing.T, data []byte, want color.NRGBA) {
@@ -59,11 +61,7 @@ func checkGlyph(t *testing.T, data []byte, want color.NRGBA) {
 }
 
 func TestStoppedTrayShowsGreyBridge(t *testing.T) {
-	f := newFake(t)
-	if Run(f.deps()) != 0 {
-		t.Fatal(f.errs)
-	}
-	checkGlyph(t, f.trayIcon, color.NRGBA{128, 128, 128, 255})
+	checkGlyph(t, stopped(config.Default()).Icon, color.NRGBA{128, 128, 128, 255})
 }
 
 func TestEmbeddedIconMatchesPythonAsset(t *testing.T) {

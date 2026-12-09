@@ -50,7 +50,8 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			return
 		case <-ready:
 		}
-		state := systray.AddMenuItem(initial.State, "Bridge State")
+		systray.SetTooltip("Socks HTTP Bridge — " + initial.Label())
+		state := systray.AddMenuItem(initial.Label(), "Bridge State")
 		state.Disable()
 		var rows []*systray.MenuItem
 		for _, line := range initial.Diagnostics {
@@ -59,12 +60,16 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			rows = append(rows, row)
 		}
 		systray.AddSeparator()
-		action := systray.AddMenuItem("Stop", "Start or stop the Bridge")
+		// Separate menu IDs preserve what was clicked even if a status update is delayed.
+		start := systray.AddMenuItem("Start", "Start the Bridge")
+		start.Disable()
+		stop := systray.AddMenuItem("Stop", "Stop the Bridge")
 		exit := systray.AddMenuItem("Exit", "Stop the Bridge and exit")
-		// Receive menu clicks even during a slow Probe. Coalesce repeat clicks
-		// while a requested toggle is still pending.
-		toggle := make(chan struct{}, 1)
+		commands := make(chan trayapp.Command)
 		go func() {
+			// While a Probe is in flight, retain the most recent explicit request.
+			var send chan<- trayapp.Command
+			var next trayapp.Command
 			for {
 				select {
 				case <-ctx.Done():
@@ -73,26 +78,29 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					cancel()
 					systray.Quit()
 					return
-				case <-action.ClickedCh:
-					select {
-					case toggle <- struct{}{}:
-					default:
-					}
+				case <-start.ClickedCh:
+					next, send = trayapp.Start, commands
+				case <-stop.ClickedCh:
+					next, send = trayapp.Stop, commands
+				case send <- next:
+					send = nil
 				}
 			}
 		}()
 		ticks := time.NewTicker(10 * time.Second)
 		defer ticks.Stop()
 		var previous trayapp.Status
-		serve(ctx, ticks.C, toggle, func(s trayapp.Status) {
+		serve(ctx, ticks.C, commands, func(s trayapp.Status) {
 			if s.State != previous.State {
 				systray.SetIcon(s.Icon)
 				systray.SetTooltip("Socks HTTP Bridge — " + s.State)
 				state.SetTitle(s.State)
 				if s.State == "Stopped" {
-					action.SetTitle("Start")
+					stop.Disable()
+					start.Enable()
 				} else {
-					action.SetTitle("Stop")
+					start.Disable()
+					stop.Enable()
 				}
 			}
 			for i, line := range s.Diagnostics {

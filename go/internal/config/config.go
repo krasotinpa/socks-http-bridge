@@ -34,7 +34,7 @@ func Default() Config {
 // ports outside 1..65535. name labels the field in error messages.
 func ParseAddress(value, name string) (string, int, error) {
 	i := strings.LastIndex(value, ":")
-	if i < 0 || i == 0 {
+	if i <= 0 || value[:i] == "[]" {
 		return "", 0, fmt.Errorf("%s: %q is not host:port", name, value)
 	}
 	host, portText := value[:i], value[i+1:]

@@ -11,12 +11,20 @@ import (
 	"github.com/krasotinpa/socks-http-bridge/go/internal/tunneling"
 )
 
+// Command names the clicked menu item, not an inversion of the last Probe.
+type Command bool
+
+const (
+	Stop  Command = false
+	Start Command = true
+)
+
 // Session runs until Exit cancels ctx. One loop owns Start/Stop, retries and
 // snapshots so a stale Probe cannot override a user Stop or restart a Tunnel.
-type Session func(ctx context.Context, ticks <-chan time.Time, toggle <-chan struct{}, show func(Status))
+type Session func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status))
 
 func session(cfg config.Config, log *applog.Logger) Session {
-	return func(ctx context.Context, ticks <-chan time.Time, toggle <-chan struct{}, show func(Status)) {
+	return func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status)) {
 		type listener struct {
 			net.Listener
 			done chan struct{}
@@ -32,11 +40,11 @@ func session(cfg config.Config, log *applog.Logger) Session {
 			clear(bound)
 		}
 		defer stop()
-		active := true
+		desired := Start
 		var previous Status
 		for ctx.Err() == nil {
 			var s Status
-			if active {
+			if desired == Start {
 				for _, addr := range cfg.Listeners {
 					if l, ok := bound[addr]; ok {
 						select {
@@ -67,15 +75,21 @@ func session(cfg config.Config, log *applog.Logger) Session {
 				previous = s
 			}
 			show(s)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticks:
-			case <-toggle:
-				active = !active
-				if !active {
-					stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticks:
+				case next := <-commands:
+					if next == desired {
+						continue
+					}
+					desired = next
+					if next == Stop {
+						stop()
+					}
 				}
+				break
 			}
 		}
 	}

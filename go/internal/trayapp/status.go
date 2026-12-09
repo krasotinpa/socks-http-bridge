@@ -77,11 +77,22 @@ func tcpAddress(value string) string {
 	return host + ":" + strconv.Itoa(port)
 }
 
-func stopped(cfg config.Config) Status {
-	s := Status{State: "Stopped", Icon: stoppedIcon}
-	for _, addr := range cfg.Listeners {
-		s.Diagnostics = append(s.Diagnostics, "Listener "+addr+" — stopped")
+// Label is presentation only: no Bridge State has been measured at startup.
+func (s Status) Label() string {
+	if s.State == "" {
+		return "Starting"
 	}
-	s.Diagnostics = append(s.Diagnostics, "Upstream "+cfg.Upstream+" — not probed")
-	return s
+	return s.State
+}
+
+func stopped(cfg config.Config) Status {
+	return Status{State: "Stopped", Icon: stoppedIcon, Diagnostics: unprobed(cfg, "stopped")}
+}
+
+func unprobed(cfg config.Config, listenerDetail string) []string {
+	var rows []string
+	for _, addr := range cfg.Listeners {
+		rows = append(rows, "Listener "+addr+" — "+listenerDetail)
+	}
+	return append(rows, "Upstream "+cfg.Upstream+" — not probed")
 }

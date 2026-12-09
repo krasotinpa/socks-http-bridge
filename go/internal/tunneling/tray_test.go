@@ -65,12 +65,26 @@ func TestTrayRecoversWithoutReplacingEstablishedTunnel(t *testing.T) {
 	exercise := func(_ trayapp.Status, serve trayapp.Session) error {
 		ctx, exit := context.WithCancel(t.Context())
 		ticks := make(chan time.Time, 1)
-		toggle := make(chan struct{}, 1)
-		states := make(chan trayapp.Status, 8)
+		commands := make(chan trayapp.Command, 1)
+		states := make(chan trayapp.Status)
+		rendered := make(chan struct{})
 		done := make(chan struct{})
-		go func() { defer close(done); serve(ctx, ticks, toggle, func(s trayapp.Status) { states <- s }) }()
+		go func() {
+			defer close(done)
+			serve(ctx, ticks, commands, func(s trayapp.Status) {
+				select {
+				case states <- s:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-rendered:
+				case <-ctx.Done():
+				}
+			})
+		}()
 		defer func() { exit(); await(t, done, "tray Exit") }()
-		state := func(want string) {
+		pending := func(want string) {
 			t.Helper()
 			select {
 			case s := <-states:
@@ -81,6 +95,7 @@ func TestTrayRecoversWithoutReplacingEstablishedTunnel(t *testing.T) {
 				t.Fatalf("no %s update", want)
 			}
 		}
+		state := func(want string) { t.Helper(); pending(want); rendered <- struct{}{} }
 		tick := func() { ticks <- time.Now() }
 		via := func(addr string) (*net.TCPConn, *bufio.Reader) { return openTunnel(t, &url.URL{Host: addr}, limit) }
 		exchange := func(c net.Conn, r io.Reader, text string) {
@@ -122,8 +137,11 @@ func TestTrayRecoversWithoutReplacingEstablishedTunnel(t *testing.T) {
 		tick()
 		state("Running")
 		exchange(c, r, "same Tunnel after Probe recovery")
-		toggle <- struct{}{}
-		state("Stopped")
+		commands <- trayapp.Stop
+		pending("Stopped")
+		commands <- trayapp.Stop // Stop again while the old Stop action is still visible.
+		rendered <- struct{}{}
+		commands <- trayapp.Stop // FIFO barrier: the previous click has been received.
 		closedClient(t, c)
 		closedClient(t, c2)
 		// Hold a port across a stopped tick. Start must be explicit, not a retry.
@@ -136,10 +154,16 @@ func TestTrayRecoversWithoutReplacingEstablishedTunnel(t *testing.T) {
 		state("Stopped")
 		checkFree(t, b)
 		hold.Close()
-		toggle <- struct{}{}
-		state("Running")
+		commands <- trayapp.Start
+		pending("Running")
 		afterExit, r = via(a)
 		exchange(afterExit, r, "restart")
+		commands <- trayapp.Start // Start again before the new Running frame is displayed.
+		rendered <- struct{}{}
+		commands <- trayapp.Start // the earlier duplicate has been received
+		tick()
+		state("Running")
+		exchange(afterExit, r, "same Tunnel after duplicate Start")
 		return nil
 	}
 	code := trayapp.Run(trayapp.Deps{

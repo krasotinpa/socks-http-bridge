@@ -76,7 +76,7 @@ func Run(d Deps) int {
 	defer logger.Close()
 	logger.Info("Portable tray starting; listeners=%v upstream=%s", cfg.Listeners, cfg.Upstream)
 
-	if err := d.RunTray(stopped(cfg), session(cfg, logger)); err != nil {
+	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, logger)); err != nil {
 		logger.Error("Tray failed: %v", err)
 		d.ShowError(title, fmt.Sprintf("Tray failed: %v", err))
 		return 1

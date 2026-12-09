@@ -115,15 +115,17 @@ func TestLoadNonObjectDataIsErrorAndKeepsFile(t *testing.T) {
 
 func TestLoadInvalidConfigIsError(t *testing.T) {
 	for name, body := range map[string]string{
-		"empty listeners":  `{"listeners": []}`,
-		"port zero":        `{"listeners": ["127.0.0.1:0"]}`,
-		"port too big":     `{"listeners": ["127.0.0.1:65536"]}`,
-		"port not int":     `{"listeners": ["127.0.0.1:http"]}`,
-		"missing host":     `{"listeners": [":8118"]}`,
-		"missing port":     `{"listeners": ["127.0.0.1"]}`,
-		"duplicate parsed": `{"listeners": ["127.0.0.1:8118", "127.0.0.1:08118"]}`,
-		"bad upstream":     `{"upstream": "127.0.0.1:99999"}`,
-		"upstream no port": `{"upstream": "127.0.0.1"}`,
+		"empty listeners":               `{"listeners": []}`,
+		"port zero":                     `{"listeners": ["127.0.0.1:0"]}`,
+		"port too big":                  `{"listeners": ["127.0.0.1:65536"]}`,
+		"port not int":                  `{"listeners": ["127.0.0.1:http"]}`,
+		"missing host":                  `{"listeners": [":8118"]}`,
+		"empty bracketed Listener host": `{"listeners": ["[]:8118"]}`,
+		"empty bracketed Upstream host": `{"upstream": "[]:9090"}`,
+		"missing port":                  `{"listeners": ["127.0.0.1"]}`,
+		"duplicate parsed":              `{"listeners": ["127.0.0.1:8118", "127.0.0.1:08118"]}`,
+		"bad upstream":                  `{"upstream": "127.0.0.1:99999"}`,
+		"upstream no port":              `{"upstream": "127.0.0.1"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
