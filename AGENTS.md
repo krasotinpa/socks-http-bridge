@@ -71,5 +71,29 @@ conversation has one reader, the repository has many.
   `pythonw.exe` alongside it runs the tray app without a console.
 - Runtime dependencies: `pystray`, `Pillow` (tray icon), stdlib `tkinter` (settings window).
   The bridge core itself stays stdlib-only.
-- Defender silently deletes downloaded Go proxy binaries — keep this project pure Python;
-  after downloading any executable, verify the file still exists.
+- Defender silently deletes downloaded Go proxy binaries — the stable/default edition
+  stays pure Python (ADR-0002); the optional portable Go edition (ADR-0005) is built
+  locally, not downloaded. After downloading any executable, verify the file still exists.
+
+## Go edition (optional, portable)
+
+The optional Windows x64 portable tray (ADR-0005, spec #71) lives in `go/` —
+ONE module `github.com/krasotinpa/socks-http-bridge/go` (`go.mod` at `go/`),
+packages `cmd/` + `internal/`. Later slices (#74 forwarding, #75 states,
+#76 Settings) add packages to the same module; never create a second
+`go.mod` or move the module root. Python files and the stable installer stay
+untouched by Go work; the Python sdist excludes `go/` (ADR-0005) so the
+Python source artifacts are unchanged.
+
+```
+cd go
+go vet ./...
+go test ./...
+go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
+```
+
+Dependencies stay minimal: stdlib plus the tray toolkit (`fyne.io/systray`).
+Portable Config and the bounded log live next to the exe; the tray guard
+shares Python's mutex `Local\SocksHttpBridgeTray`. Tests stay hermetic —
+tmp dirs and private mutex names via `BRIDGE_MUTEX_NAME`; the real
+double-click acceptance is the maintainer gate (#79).
