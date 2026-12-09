@@ -24,3 +24,9 @@ path; the git install path below remains the contributor path.
   from PyPI.
 - Release creation is a manual, deliberate step (`uv build` + `gh release
   create`), not an automatic publish on every merge.
+
+ADR-0005 (optional portable Go edition) amends the source-only clause
+narrowly: the optional Go edition ships as a release ZIP (standalone EXE,
+instructions, example Config) with its SHA-256 alongside the existing
+sdist/wheel under the shared release tag. The Python edition remains
+source-only.

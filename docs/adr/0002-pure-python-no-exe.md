@@ -12,3 +12,9 @@ The bridge core stays stdlib-only; tray/UI dependencies are limited to `pystray`
 `Pillow`, and stdlib `tkinter`. Installation requires the user's Python
 (install-manager shims at `%LOCALAPPDATA%\Python\bin` are stable). Updates are
 `git pull`, not re-downloading binaries.
+
+ADR-0005 (optional portable Go edition) amends this decision narrowly: an
+optional, unsigned Windows x64 Go tray executable ships alongside the Python
+edition for users who need a movable folder without Python. The pure-Python
+decision and its AV rationale stand for the Python edition; the Go edition
+accepts the AV risk explicitly and leaves endpoint protection to the operator.

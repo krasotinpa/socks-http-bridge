@@ -1,0 +1,102 @@
+// Package config is the portable Config: load, save, validate.
+// Semantics mirror src/socks_http_bridge/config.py: host:port addresses,
+// ports 1..65535, a non-empty Listener list deduplicated on the parsed
+// address, unknown JSON fields ignored, absent fields keep defaults.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Config holds the settings this edition persists next to the executable.
+type Config struct {
+	Listeners []string `json:"listeners"`
+	Upstream  string   `json:"upstream"`
+}
+
+// Default is the first-launch Config: loopback-only Listener and Upstream.
+func Default() Config {
+	return Config{Listeners: []string{"127.0.0.1:8118"}, Upstream: "127.0.0.1:9090"}
+}
+
+// ParseAddress splits a host:port address on the last colon, rejecting
+// ports outside 1..65535. name labels the field in error messages.
+func ParseAddress(value, name string) (string, int, error) {
+	i := strings.LastIndex(value, ":")
+	if i < 0 || i == 0 {
+		return "", 0, fmt.Errorf("%s: %q is not host:port", name, value)
+	}
+	host, portText := value[:i], value[i+1:]
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return "", 0, fmt.Errorf("%s: port in %q is not an integer", name, value)
+	}
+	if port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("%s: port in %q is outside 1..65535", name, value)
+	}
+	return host, port, nil
+}
+
+// Validate reports the first invalid setting with a user-readable message.
+func (c Config) Validate() error {
+	if len(c.Listeners) == 0 {
+		return errors.New("listeners must be a non-empty list of host:port addresses")
+	}
+	// Dedup on the parsed address so 8118 and 08118 are one Listener.
+	seen := make(map[string]bool)
+	for _, listener := range c.Listeners {
+		host, port, err := ParseAddress(listener, "listeners")
+		if err != nil {
+			return err
+		}
+		key := host + ":" + strconv.Itoa(port)
+		if seen[key] {
+			return fmt.Errorf("duplicate Listener %q in listeners", listener)
+		}
+		seen[key] = true
+	}
+	_, _, err := ParseAddress(c.Upstream, "upstream")
+	return err
+}
+
+// Load reads Config from path. A missing file yields the defaults without
+// creating anything; unreadable or invalid data is an error naming the file.
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Default(), nil
+	}
+	if err != nil {
+		return Config{}, fmt.Errorf("cannot read Config %s: %w", path, err)
+	}
+	cfg := Default() // absent keys keep defaults, as Python's cls(**known)
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("cannot read Config %s: %w", path, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("Config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Save validates and writes Config as JSON, creating parent directories.
+func (c Config) Save(path string) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}

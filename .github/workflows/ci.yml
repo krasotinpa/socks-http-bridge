@@ -172,3 +172,64 @@ jobs:
             $_.CommandLine -like '*--tray*' -and $_.CommandLine -like "*$env:BRIDGE_INSTALL_DIR*"
           } | ForEach-Object { taskkill /F /PID $_.ProcessId }
           exit 0
+
+  # Issue #73 (spec #71): the optional portable Go edition (ADR-0005).
+  # One module at go/; Python jobs above are unchanged. The exe smoke runs
+  # in an isolated runner folder from an alternate working directory —
+  # never against a live Bridge. Cross-edition contention is pinned by the
+  # hermetic mutex tests plus the tray.py name-identity test.
+  go-checks:
+    name: go checks (windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test ./...
+      - name: Build console-free tray exe
+        run: go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
+
+      - name: Portable exe smoke (isolated folder, alternate cwd)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-portable'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          New-Item -ItemType Directory -Force -Path $cwd | Out-Null
+          Copy-Item .\bridge-tray.exe (Join-Path $dir 'bridge-tray.exe')
+          $exe = Join-Path $dir 'bridge-tray.exe'
+          $cfg = Join-Path $dir 'config.json'
+          $log = Join-Path $dir 'bridge.log'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not ((Test-Path $cfg) -and (Test-Path $log))) {
+            $p.Refresh()
+            if ($p.HasExited) { throw "tray exited early (code $($p.ExitCode)) before creating portable state" }
+            if ((Get-Date) -gt $deadline) { throw 'portable Config/log not created within 60 s' }
+            Start-Sleep -Milliseconds 250
+          }
+          $p.Refresh()
+          if ($p.HasExited) { throw 'tray did not stay running after first-run state appeared' }
+          $json = Get-Content $cfg -Raw | ConvertFrom-Json
+          if (@($json.listeners)[0] -ne '127.0.0.1:8118' -or $json.upstream -ne '127.0.0.1:9090') {
+            throw "unexpected first-run defaults: $($json | ConvertTo-Json -Compress)"
+          }
+          if ((Get-Item $log).Length -eq 0) { throw 'first-run log is empty' }
+          Stop-Process -Id $p.Id -Force
+          Write-Host 'portable exe smoke passed'
+
+      - name: Stop any leftover smoke tray (best effort)
+        if: always()
+        shell: powershell
+        run: |
+          Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+          exit 0
