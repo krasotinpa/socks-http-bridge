@@ -29,7 +29,7 @@ const title = "Socks HTTP Bridge"
 // CreateMutexW guard, MessageBoxW and the systray loop; tests use fakes.
 type Deps struct {
 	ExePath   func() (string, error)
-	Acquire   func() (release func(), ok bool)
+	Acquire   func() (release func(), ok bool, err error)
 	ShowError func(title, text string)
 	RunTray   func(icon []byte, state string) error
 }
@@ -37,8 +37,13 @@ type Deps struct {
 // Run starts the portable tray and returns the process exit code.
 func Run(d Deps) int {
 	// The session guard comes before any state mutation or bind (spec #71):
-	// a second instance explains visibly and touches nothing.
-	release, ok := d.Acquire()
+	// a second instance explains visibly and touches nothing. An outright
+	// guard failure gets its own message, not the contention explanation.
+	release, ok, err := d.Acquire()
+	if err != nil {
+		d.ShowError(title, fmt.Sprintf("Cannot acquire the tray guard: %v", err))
+		return 1
+	}
 	if !ok {
 		d.ShowError(title, "Another Bridge instance is already running in this Windows session. "+
 			"This second launch exits without touching it; use the existing tray icon.")

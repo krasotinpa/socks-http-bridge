@@ -82,6 +82,37 @@ func TestLoadMalformedDataIsError(t *testing.T) {
 	}
 }
 
+func TestLoadNonObjectDataIsErrorAndKeepsFile(t *testing.T) {
+	// Python Config.load rejects anything but a JSON object ("expected a
+	// JSON object"); top-level null must not silently yield defaults.
+	for name, body := range map[string]string{
+		"null":    "null",
+		"ws null": " \r\n\tnull",
+		"array":   "[]",
+		"scalar":  "42",
+		"string":  `"x"`,
+		"empty":   "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if err == nil {
+				t.Fatalf("Load accepted non-object data %q", body)
+			}
+			if !strings.Contains(err.Error(), path) {
+				t.Errorf("error %q does not name the file", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != body {
+				t.Errorf("file rewritten: %q (err=%v)", got, err)
+			}
+		})
+	}
+}
+
 func TestLoadInvalidConfigIsError(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty listeners":   `{"listeners": []}`,
@@ -113,6 +144,18 @@ func TestParseAddressSplitsOnLastColon(t *testing.T) {
 	}
 	if _, _, err := ParseAddress("127.0.0.1:-1", "listeners"); err == nil {
 		t.Error("negative port accepted")
+	}
+}
+
+func TestParseAddressStripsPortWhitespace(t *testing.T) {
+	// Python int(port_text) strips surrounding whitespace.
+	host, port, err := ParseAddress("127.0.0.1: 8118", "listeners")
+	if err != nil || host != "127.0.0.1" || port != 8118 {
+		t.Errorf("ParseAddress = %q, %d, %v; want 127.0.0.1, 8118, nil", host, port, err)
+	}
+	host, port, err = ParseAddress("127.0.0.1:8118 ", "listeners")
+	if err != nil || host != "127.0.0.1" || port != 8118 {
+		t.Errorf("trailing space: %q, %d, %v; want 127.0.0.1, 8118, nil", host, port, err)
 	}
 }
 

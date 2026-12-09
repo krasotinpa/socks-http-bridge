@@ -31,6 +31,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/socks_http_bridge"]
 
+[tool.hatch.build.targets.sdist]
+# The optional portable Go edition ships from source/releases, not the
+# Python sdist (ADR-0005).
+exclude = ["/go"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

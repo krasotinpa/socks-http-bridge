@@ -1,6 +1,9 @@
 // Package applog is the bounded portable log: a dep-free mirror of Python's
-// RotatingFileHandler (src/socks_http_bridge/__main__.py) — roll over before
-// a record would exceed maxBytes, keep at most `backups` numbered backups.
+// RotatingFileHandler (src/socks_http_bridge/__main__.py) — roll over when a
+// record reaches maxBytes (shouldRollover's >=, including an empty current
+// file), keep at most `backups` numbered backups. The cap counts BYTES
+// (len(record)); Python counts characters — an accepted divergence for a
+// byte-cap, not chased to char-parity.
 package applog
 
 import (
@@ -51,7 +54,7 @@ func (l *Logger) write(level, format string, args ...any) {
 		level, fmt.Sprintf(format, args...))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.size+int64(len(record)) > l.maxBytes {
+	if l.size+int64(len(record)) >= l.maxBytes {
 		l.rotate()
 	}
 	n, err := l.f.WriteString(record)
@@ -63,9 +66,13 @@ func (l *Logger) write(level, format string, args ...any) {
 }
 
 // rotate mirrors RotatingFileHandler.doRollover: drop the oldest backup,
-// shift .1 -> .2, current -> .1, then start a fresh current file.
+// shift .1 -> .2, current -> .1, then start a fresh current file. When the
+// current -> .1 rename fails (AV or the indexer can hold the file without
+// FILE_SHARE_DELETE), doRollover reopens in append mode: keep the content
+// and the tracked size instead of truncating without a backup.
 func (l *Logger) rotate() {
 	l.f.Close()
+	truncate := true
 	if l.backups > 0 {
 		for i := l.backups - 1; i >= 1; i-- {
 			src := fmt.Sprintf("%s.%d", l.path, i)
@@ -76,15 +83,23 @@ func (l *Logger) rotate() {
 			}
 		}
 		os.Remove(l.path + ".1")
-		os.Rename(l.path, l.path+".1")
+		if err := os.Rename(l.path, l.path+".1"); err != nil {
+			truncate = false
+		}
 	}
-	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	flags := os.O_APPEND | os.O_CREATE | os.O_WRONLY
+	if truncate {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(l.path, flags, 0o644)
 	if err != nil {
 		// Unwritable location: drop records to DevNull rather than crash.
 		f, _ = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	}
 	l.f = f
-	l.size = 0
+	if truncate {
+		l.size = 0
+	}
 }
 
 // Close flushes and closes the current file.

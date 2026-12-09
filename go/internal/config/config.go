@@ -2,9 +2,13 @@
 // Semantics mirror src/socks_http_bridge/config.py: host:port addresses,
 // ports 1..65535, a non-empty Listener list deduplicated on the parsed
 // address, unknown JSON fields ignored, absent fields keep defaults.
+// Port parsing strips surrounding whitespace like Python int(); "+8118"
+// is accepted by strconv.Atoi as by int(). Exotic int() forms (underscore
+// digits like "8_118", unicode digits) are deliberately NOT mirrored.
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +38,7 @@ func ParseAddress(value, name string) (string, int, error) {
 		return "", 0, fmt.Errorf("%s: %q is not host:port", name, value)
 	}
 	host, portText := value[:i], value[i+1:]
-	port, err := strconv.Atoi(portText)
+	port, err := strconv.Atoi(strings.TrimSpace(portText))
 	if err != nil {
 		return "", 0, fmt.Errorf("%s: port in %q is not an integer", name, value)
 	}
@@ -75,6 +79,11 @@ func Load(path string) (Config, error) {
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("cannot read Config %s: %w", path, err)
+	}
+	// json.Unmarshal of top-level null into a struct is a no-op; require
+	// an object up front, as Python's "expected a JSON object" does.
+	if trimmed := bytes.TrimLeft(data, " 	\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
+		return Config{}, fmt.Errorf("Config %s: expected a JSON object", path)
 	}
 	cfg := Default() // absent keys keep defaults, as Python's cls(**known)
 	if err := json.Unmarshal(data, &cfg); err != nil {

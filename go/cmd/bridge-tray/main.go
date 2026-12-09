@@ -3,9 +3,10 @@
 //
 //	go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
 //
-// Double-clicking the exe shows the Bridge glyph in the tray with a Stopped
-// status and an Exit action; forwarding arrives in #74. Config and the
-// bounded log live next to the exe, never in the launching directory.
+// Double-clicking the exe shows the Bridge glyph in the tray with the
+// Stopped Bridge State and an Exit action; forwarding arrives in #74.
+// Config and the bounded log live next to the exe, never in the launching
+// directory.
 package main
 
 import (
@@ -43,13 +44,17 @@ func showError(title, text string) {
 }
 
 // runTray blocks in the systray loop until Exit; the menu is minimal for
-// this slice: the observable Bridge State plus Exit.
+// this slice: the observable Bridge State plus Exit. systray.Run returns
+// no error (toolkit failures only reach its internal log), so runTray
+// always returns nil and trayapp's tray-failure MessageBox branch is
+// exercised solely by the fake test seam — unreachable in production
+// until a toolkit that reports errors replaces systray.Run.
 func runTray(icon []byte, state string) error {
 	systray.Run(func() {
 		systray.SetIcon(icon)
 		systray.SetTooltip("Socks HTTP Bridge — " + state)
-		status := systray.AddMenuItem(state, "Bridge State (forwarding arrives in a later slice)")
-		status.Disable()
+		stateItem := systray.AddMenuItem(state, "Bridge State (forwarding arrives in a later slice)")
+		stateItem.Disable()
 		systray.AddSeparator()
 		exit := systray.AddMenuItem("Exit", "Exit the Bridge and release the tray guard")
 		go func() {

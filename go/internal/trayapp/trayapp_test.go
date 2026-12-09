@@ -15,14 +15,15 @@ import (
 // fake records the visible-error and tray seams; Config, log and file
 // effects are real, in tmp dirs. No COM, no live tray, no real mutex.
 type fake struct {
-	dir       string
-	acquireOK bool
-	released  bool
-	errs      []string
-	trayCalls int
-	trayIcon  []byte
-	trayState string
-	trayErr   error
+	dir        string
+	acquireOK  bool
+	acquireErr error
+	released   bool
+	errs       []string
+	trayCalls  int
+	trayIcon   []byte
+	trayState  string
+	trayErr    error
 }
 
 func newFake(t *testing.T) *fake {
@@ -33,11 +34,14 @@ func newFake(t *testing.T) *fake {
 func (f *fake) deps() Deps {
 	return Deps{
 		ExePath: func() (string, error) { return filepath.Join(f.dir, "bridge-tray.exe"), nil },
-		Acquire: func() (func(), bool) {
-			if !f.acquireOK {
-				return nil, false
+		Acquire: func() (func(), bool, error) {
+			if f.acquireErr != nil {
+				return nil, false, f.acquireErr
 			}
-			return func() { f.released = true }, true
+			if !f.acquireOK {
+				return nil, false, nil
+			}
+			return func() { f.released = true }, true, nil
 		},
 		ShowError: func(title, text string) { f.errs = append(f.errs, title+": "+text) },
 		RunTray: func(icon []byte, state string) error {
@@ -141,6 +145,23 @@ func TestSecondInstanceExplainsVisiblyAndTouchesNothing(t *testing.T) {
 	}
 	if f.trayCalls != 0 {
 		t.Error("second instance ran a tray")
+	}
+}
+
+func TestGuardFailureShowsDistinctVisibleError(t *testing.T) {
+	f := newFake(t)
+	f.acquireErr = errors.New("CreateMutexW failed: The parameter is incorrect.")
+	if code := Run(f.deps()); code != 1 {
+		t.Fatalf("Run = %d, want 1", code)
+	}
+	if len(f.errs) != 1 || !strings.Contains(f.errs[0], "guard") {
+		t.Errorf("errs = %v, want the guard failure surfaced", f.errs)
+	}
+	if strings.Contains(f.errs[0], "Another Bridge instance") {
+		t.Error("outright guard failure misreported as another instance")
+	}
+	if f.trayCalls != 0 {
+		t.Error("tray ran despite the guard failure")
 	}
 }
 

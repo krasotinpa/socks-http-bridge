@@ -26,17 +26,17 @@ func privateName(t *testing.T) string {
 
 func TestSecondAcquireInProcessFailsAndReleaseFreesGuard(t *testing.T) {
 	privateName(t)
-	release, ok := Acquire()
-	if !ok {
-		t.Fatal("first Acquire failed")
+	release, ok, err := Acquire()
+	if err != nil || !ok {
+		t.Fatalf("first Acquire failed: %v", err)
 	}
-	if _, ok := Acquire(); ok {
-		t.Fatal("second Acquire in the same process succeeded")
+	if _, ok, err := Acquire(); ok || err != nil {
+		t.Fatalf("second Acquire: ok=%v err=%v, want contention (false, nil)", ok, err)
 	}
 	release() // Exit releases the guard
-	release2, ok := Acquire()
-	if !ok {
-		t.Fatal("Acquire after release failed")
+	release2, ok, err := Acquire()
+	if err != nil || !ok {
+		t.Fatalf("Acquire after release failed: %v", err)
 	}
 	release2()
 }
@@ -47,8 +47,8 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
 	}
-	_, ok := Acquire()
-	if !ok {
+	_, ok, err := Acquire()
+	if !ok || err != nil {
 		fmt.Println("FAILED")
 		os.Exit(1)
 	}
@@ -93,18 +93,31 @@ func TestContentionAcrossProcesses(t *testing.T) {
 		t.Fatal("helper did not report in time")
 	}
 
-	if _, ok := Acquire(); ok {
-		t.Fatal("parent acquired the mutex held by the helper process")
+	if _, ok, err := Acquire(); ok || err != nil {
+		t.Fatalf("parent acquired the mutex held by the helper process (err=%v)", err)
 	}
 	stdin.Write([]byte("x")) // let the helper exit
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("helper exit: %v", err)
 	}
-	release, ok := Acquire()
-	if !ok {
-		t.Fatal("guard not released after the helper exited")
+	release, ok, err := Acquire()
+	if err != nil || !ok {
+		t.Fatalf("guard not released after the helper exited: %v", err)
 	}
 	release()
+}
+
+func TestOutrightFailureIsDistinctFromContention(t *testing.T) {
+	// An invalid object name (extra backslash) makes CreateMutexW fail
+	// outright: that must surface as an error, not as "another instance".
+	t.Setenv("BRIDGE_MUTEX_NAME", `Local\SocksHttpBridgeTrayTest\invalid`)
+	release, ok, err := Acquire()
+	if ok || release != nil {
+		t.Fatal("Acquire succeeded with an invalid mutex name")
+	}
+	if err == nil {
+		t.Fatal("outright CreateMutexW failure reported as plain contention (err=nil)")
+	}
 }
 
 func TestMutexNameMatchesPythonEdition(t *testing.T) {

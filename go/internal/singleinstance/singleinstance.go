@@ -6,6 +6,7 @@
 package singleinstance
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 	"unsafe"
@@ -23,27 +24,29 @@ var (
 	closeHandle  = kernel32.NewProc("CloseHandle")
 )
 
-// Acquire reports whether this process is the first tray instance. The
+// Acquire reports whether this process is the first tray instance.
+// Contention is ok=false with err nil; an outright CreateMutexW failure
+// returns a non-nil err so the visible message stays accurate. The
 // returned release closes the handle (menu Exit); the handle must be kept
 // alive until then. BRIDGE_MUTEX_NAME is the test seam Python also exposes.
-func Acquire() (release func(), ok bool) {
+func Acquire() (release func(), ok bool, err error) {
 	name := os.Getenv("BRIDGE_MUTEX_NAME")
 	if name == "" {
 		name = MutexName
 	}
 	p, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	h, _, callErr := createMutexW.Call(0, 0, uintptr(unsafe.Pointer(p)))
 	if callErr == errorAlreadyExists {
 		if h != 0 {
 			closeHandle.Call(h)
 		}
-		return nil, false
+		return nil, false, nil
 	}
 	if h == 0 {
-		return nil, false // CreateMutexW failed outright
+		return nil, false, fmt.Errorf("CreateMutexW failed: %w", callErr)
 	}
-	return func() { closeHandle.Call(h) }, true
+	return func() { closeHandle.Call(h) }, true, nil
 }
