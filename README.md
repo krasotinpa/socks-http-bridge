@@ -126,6 +126,27 @@ Verify the exit IP is the VPN's:
 curl -x http://127.0.0.1:8118 https://api.ipify.org
 ```
 
+#### WSL clients (portable Go edition)
+
+In WSL 2 mirrored mode, use the Windows loopback Listener above; no extra
+Listener is needed. In NAT mode, run `ip -4 route show default` inside WSL
+and note the Windows host address after `via` (not the Linux guest address).
+Exit the portable tray before editing `config.json` next to the executable.
+Keep the Windows loopback Listener and add the Windows-side WSL address:
+
+```json
+{
+  "listeners": ["127.0.0.1:8118", "<WINDOWS-WSL-IP>:8118"],
+  "upstream": "127.0.0.1:9090"
+}
+```
+
+Replace `<WINDOWS-WSL-IP>` with the actual address before relaunching, and
+keep your existing Upstream. Point WSL clients' `HTTP_PROXY` and `HTTPS_PROXY`
+at `http://<WINDOWS-WSL-IP>:8118`. Bind only the intended interface, not
+`0.0.0.0`: this Listener has no client authentication. The Bridge does not
+discover WSL addresses or change firewall settings.
+
 ### Uninstall
 
 Manual (an uninstall flag is deferred):

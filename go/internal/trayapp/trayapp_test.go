@@ -1,7 +1,6 @@
 package trayapp
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,15 +14,17 @@ import (
 // fake records the visible-error and tray seams; Config, log and file
 // effects are real, in tmp dirs. No COM, no live tray, no real mutex.
 type fake struct {
-	dir        string
-	acquireOK  bool
-	acquireErr error
-	released   bool
-	errs       []string
-	trayCalls  int
-	trayIcon   []byte
-	trayState  string
-	trayErr    error
+	dir         string
+	acquireOK   bool
+	acquireErr  error
+	released    bool
+	errs        []string
+	trayCalls   int
+	trayIcon    []byte
+	trayState   string
+	trayLabel   string
+	diagnostics []string
+	trayErr     error
 }
 
 func newFake(t *testing.T) *fake {
@@ -44,10 +45,12 @@ func (f *fake) deps() Deps {
 			return func() { f.released = true }, true, nil
 		},
 		ShowError: func(title, text string) { f.errs = append(f.errs, title+": "+text) },
-		RunTray: func(icon []byte, state string) error {
+		RunTray: func(status Status, _ Session) error {
 			f.trayCalls++
-			f.trayIcon = icon
-			f.trayState = state
+			f.trayIcon = status.Icon
+			f.diagnostics = status.Diagnostics
+			f.trayState = status.State
+			f.trayLabel = status.Label()
 			return f.trayErr
 		},
 	}
@@ -84,11 +87,11 @@ func TestFirstRunCreatesDefaultsNextToExeAndRunsTray(t *testing.T) {
 	if len(f.read(t, "bridge.log")) == 0 {
 		t.Error("first-run log is empty")
 	}
-	if f.trayCalls != 1 || f.trayState != "Stopped" {
-		t.Errorf("tray calls=%d state=%q, want 1/Stopped", f.trayCalls, f.trayState)
+	if f.trayLabel != "Starting" {
+		t.Fatalf("initial label = %q", f.trayLabel)
 	}
-	if !bytes.Equal(f.trayIcon, icon) {
-		t.Error("tray did not receive the embedded Bridge glyph")
+	if f.trayCalls != 1 || f.trayState != "" || f.trayIcon != nil {
+		t.Errorf("before the first Probe: calls=%d state=%q icon present=%v; want no measured state or glyph", f.trayCalls, f.trayState, f.trayIcon != nil)
 	}
 	if !f.released {
 		t.Error("Exit did not release the single-instance guard")
@@ -104,6 +107,18 @@ func TestExistingConfigIsNotOverwritten(t *testing.T) {
 	}
 	if got := string(f.read(t, "config.json")); got != body {
 		t.Errorf("existing Config rewritten:\n%s", got)
+	}
+}
+
+func TestStartupTrayIdentifiesPendingEndpoints(t *testing.T) {
+	f := newFake(t)
+	f.write(t, "config.json", `{"listeners":["127.0.0.1:8123","127.0.0.2:8123"],"upstream":"127.0.0.1:9123"}`)
+	if Run(f.deps()) != 0 {
+		t.Fatal(f.errs)
+	}
+	want := []string{"Listener 127.0.0.1:8123 — pending", "Listener 127.0.0.2:8123 — pending", "Upstream 127.0.0.1:9123 — not probed"}
+	if !reflect.DeepEqual(f.diagnostics, want) {
+		t.Fatalf("diagnostics = %q, want %q", f.diagnostics, want)
 	}
 }
 
