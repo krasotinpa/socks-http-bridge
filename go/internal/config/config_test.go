@@ -186,3 +186,46 @@ func TestSaveRejectsInvalidConfigWithoutWriting(t *testing.T) {
 		t.Errorf("invalid Save created the file, stat err = %v", err)
 	}
 }
+
+func TestSaveReplacesCompletedFileWithoutTruncatingOriginal(t *testing.T) {
+	dir := t.TempDir()
+	path, original := filepath.Join(dir, "config.json"), filepath.Join(dir, "original.json")
+	first := Default()
+	if err := first.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, original); err != nil {
+		t.Fatal(err)
+	}
+	next := Config{Listeners: []string{"localhost:1234"}, Upstream: "localhost:5678"}
+	if err := next.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]Config{original: first, path: next} {
+		got, err := Load(p)
+		if err != nil || got.Upstream != want.Upstream || got.Listeners[0] != want.Listeners[0] {
+			t.Fatalf("%s: %v, %v; want %v", p, got, err, want)
+		}
+	}
+}
+
+func TestValidateHostSyntaxWithoutProbingAvailability(t *testing.T) {
+	for _, host := range []string{"bad host", "http://localhost", "127.0.0.999", "[::1", "a:b", "::oops", "[localhost]", "a..b"} {
+		cfg := Config{Listeners: []string{host + ":1234"}, Upstream: "up.example:1234"}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), host) {
+			t.Errorf("%q: want actionable error, got %v", host, err)
+		}
+	}
+	for _, pair := range [][2]string{{"[::1]:12", "0:0:0:0:0:0:0:1:12"}, {"LOCALHOST:12", "localhost:012"}} {
+		cfg := Config{Listeners: pair[:], Upstream: "up.example:1234"}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("%v: want duplicate, got %v", pair, err)
+		}
+	}
+	for _, host := range []string{"adapter.offline", "localhost", "[fe80::1%12]", "::1", "192.0.2.1"} {
+		cfg := Config{Listeners: []string{host + ":12"}, Upstream: "up.example:12"}
+		if err := cfg.Validate(); err != nil {
+			t.Error(err)
+		}
+	}
+}

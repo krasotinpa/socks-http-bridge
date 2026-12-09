@@ -18,25 +18,28 @@ import (
 
 func main() {
 	os.Exit(trayapp.Run(trayapp.Deps{
-		ExePath:   os.Executable,
-		Acquire:   singleinstance.Acquire,
-		ShowError: showError,
-		RunTray:   runTray,
+		ExePath:      os.Executable,
+		Acquire:      singleinstance.Acquire,
+		ShowError:    showError,
+		EditSettings: newSettingsEditor(),
+		RunTray:      runTray,
 	}))
 }
 
 // showError is MessageBoxW via user32/syscall: visible even when no log
 // could open, with no dependency beyond the standard library.
 func showError(title, text string) {
-	user32 := syscall.NewLazyDLL("user32.dll")
-	messageBoxW := user32.NewProc("MessageBoxW")
+	messageBox(0, title, text, 0x10) // MB_OK | MB_ICONERROR
+}
+
+func messageBox(owner uintptr, title, text string, flags uintptr) uintptr {
 	t, err1 := syscall.UTF16PtrFromString(title)
 	x, err2 := syscall.UTF16PtrFromString(text)
 	if err1 != nil || err2 != nil {
-		return
+		return 0
 	}
-	const mbOKIconError = 0x00000010 // MB_OK | MB_ICONERROR
-	messageBoxW.Call(0, uintptr(unsafe.Pointer(x)), uintptr(unsafe.Pointer(t)), mbOKIconError)
+	result, _, _ := user32.NewProc("MessageBoxW").Call(owner, uintptr(unsafe.Pointer(x)), uintptr(unsafe.Pointer(t)), flags)
+	return result
 }
 
 func runTray(initial trayapp.Status, serve trayapp.Session) error {
@@ -52,23 +55,27 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		}
 		systray.SetTooltip("Socks HTTP Bridge — " + initial.Label())
 		state := systray.AddMenuItem(initial.Label(), "Bridge State")
-		state.Disable()
 		var rows []*systray.MenuItem
-		for _, line := range initial.Diagnostics {
-			row := systray.AddMenuItem(line, "")
+		addRow := func(line string) {
+			row := state.AddSubMenuItem(line, "")
 			row.Disable()
 			rows = append(rows, row)
+		}
+		for _, line := range initial.Diagnostics {
+			addRow(line)
 		}
 		systray.AddSeparator()
 		// Separate menu IDs preserve what was clicked even if a status update is delayed.
 		start := systray.AddMenuItem("Start", "Start the Bridge")
 		start.Disable()
 		stop := systray.AddMenuItem("Stop", "Stop the Bridge")
+		settings := systray.AddMenuItem("Settings…", "Edit Listeners and Upstream")
 		exit := systray.AddMenuItem("Exit", "Stop the Bridge and exit")
 		commands := make(chan trayapp.Command)
 		go func() {
 			// While a Probe is in flight, retain the most recent explicit request.
 			var send chan<- trayapp.Command
+			var openSettings chan<- trayapp.Command // opening the editor must not overwrite a pending Stop
 			var next trayapp.Command
 			for {
 				select {
@@ -82,6 +89,10 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					next, send = trayapp.Start, commands
 				case <-stop.ClickedCh:
 					next, send = trayapp.Stop, commands
+				case <-settings.ClickedCh:
+					openSettings = commands
+				case openSettings <- trayapp.Settings:
+					openSettings = nil
 				case send <- next:
 					send = nil
 				}
@@ -103,8 +114,14 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					stop.Enable()
 				}
 			}
+			for len(rows) > len(s.Diagnostics) {
+				rows[len(rows)-1].Remove()
+				rows = rows[:len(rows)-1]
+			}
 			for i, line := range s.Diagnostics {
-				if previous.Diagnostics == nil || previous.Diagnostics[i] != line {
+				if i == len(rows) {
+					addRow(line)
+				} else if i >= len(previous.Diagnostics) || previous.Diagnostics[i] != line {
 					rows[i].SetTitle(line)
 				}
 			}

@@ -20,10 +20,11 @@ const title = "Socks HTTP Bridge"
 // Deps are the process seams: the real main wires os.Executable, the
 // CreateMutexW guard, MessageBoxW and the systray loop; tests use fakes.
 type Deps struct {
-	ExePath   func() (string, error)
-	Acquire   func() (release func(), ok bool, err error)
-	ShowError func(title, text string)
-	RunTray   func(Status, Session) error
+	ExePath      func() (string, error)
+	Acquire      func() (release func(), ok bool, err error)
+	ShowError    func(title, text string)
+	EditSettings func(config.Config, Apply)
+	RunTray      func(Status, Session) error
 }
 
 // Run starts the portable tray and returns the process exit code.
@@ -76,7 +77,7 @@ func Run(d Deps) int {
 	defer logger.Close()
 	logger.Info("Portable tray starting; listeners=%v upstream=%s", cfg.Listeners, cfg.Upstream)
 
-	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, logger)); err != nil {
+	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, cfgPath, d.EditSettings, logger)); err != nil {
 		logger.Error("Tray failed: %v", err)
 		d.ShowError(title, fmt.Sprintf("Tray failed: %v", err))
 		return 1
