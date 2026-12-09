@@ -183,6 +183,8 @@ jobs:
     name: go checks (windows)
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      BRIDGE_MUTEX_NAME: Local\SocksHttpBridge-CI-${{ github.run_id }}-${{ github.run_attempt }}
     defaults:
       run:
         working-directory: go
@@ -198,6 +200,18 @@ jobs:
       - name: Build console-free tray exe
         run: go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
 
+      - name: Allocate private loopback fixtures
+        shell: powershell
+        run: |
+          $sockets = @()
+          try {
+            foreach ($name in 'LISTENER','MOVED','UPSTREAM') {
+              $s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+              $s.Start(); $sockets += $s
+              "CI_${name}_PORT=$($s.LocalEndpoint.Port)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+            }
+          } finally { foreach ($s in $sockets) { $s.Stop() } }
+
       - name: Portable exe smoke (isolated folder, alternate cwd)
         shell: powershell
         run: |
@@ -210,22 +224,36 @@ jobs:
           $exe = Join-Path $dir 'bridge-tray.exe'
           $cfg = Join-Path $dir 'config.json'
           $log = Join-Path $dir 'bridge.log'
+          # Verify genuine first-run defaults without ever binding production ports.
+          # An unusable log stops startup before networking; then launch normally
+          # with the private fixture Config. The shipped executable has no test mode.
+          New-Item -ItemType Directory -Path $log | Out-Null
           $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
-          $deadline = (Get-Date).AddSeconds(60)
-          while (-not ((Test-Path $cfg) -and (Test-Path $log))) {
-            $p.Refresh()
-            if ($p.HasExited) { throw "tray exited early (code $($p.ExitCode)) before creating portable state" }
-            if ((Get-Date) -gt $deadline) { throw 'portable Config/log not created within 60 s' }
-            Start-Sleep -Milliseconds 250
-          }
-          $p.Refresh()
-          if ($p.HasExited) { throw 'tray did not stay running after first-run state appeared' }
-          $json = Get-Content $cfg -Raw | ConvertFrom-Json
-          if (@($json.listeners)[0] -ne '127.0.0.1:8118' -or $json.upstream -ne '127.0.0.1:9090') {
-            throw "unexpected first-run defaults: $($json | ConvertTo-Json -Compress)"
-          }
-          if ((Get-Item $log).Length -eq 0) { throw 'first-run log is empty' }
-          Stop-Process -Id $p.Id -Force
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not (Test-Path $cfg)) {
+              if ($p.HasExited -or (Get-Date) -gt $deadline) { throw 'first-run Config not created' }
+              Start-Sleep -Milliseconds 250
+            }
+            $json = Get-Content $cfg -Raw | ConvertFrom-Json
+            if (@($json.listeners)[0] -ne '127.0.0.1:8118' -or $json.upstream -ne '127.0.0.1:9090') {
+              throw "unexpected first-run defaults: $($json | ConvertTo-Json -Compress)"
+            }
+          } finally { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+          Remove-Item -LiteralPath $log
+          @{listeners=@("127.0.0.1:$env:CI_LISTENER_PORT"); upstream="127.0.0.1:$env:CI_UPSTREAM_PORT"} |
+            ConvertTo-Json | Set-Content -Path $cfg -Encoding ascii
+          $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            $env:NO_PROXY = ''
+            do {
+              if ($p.HasExited -or (Get-Date) -gt $deadline) { throw 'portable HTTP Listener did not serve' }
+              Start-Sleep -Milliseconds 250
+              $status = curl.exe --max-time 3 -s -o NUL -w '%{http_code}' --proxy "http://127.0.0.1:$env:CI_LISTENER_PORT" http://fixture.invalid/
+            } until ($status -eq '502')
+            if ((Get-Item $log).Length -eq 0) { throw 'portable log is empty' }
+          } finally { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
           Write-Host 'portable exe smoke passed'
 
       # AC1 (#73): the folder is movable — state follows the exe, and an
@@ -238,7 +266,8 @@ jobs:
           $moved = Join-Path $env:RUNNER_TEMP 'bridge-portable-moved'
           $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
           # Non-default values: a reset to defaults after the move must fail.
-          Set-Content -Path (Join-Path $dir 'config.json') -Encoding ascii -Value '{"listeners": ["127.0.0.1:9118"], "upstream": "127.0.0.1:9119"}'
+          @{listeners=@("127.0.0.1:$env:CI_MOVED_PORT"); upstream="127.0.0.1:$env:CI_UPSTREAM_PORT"} |
+            ConvertTo-Json | Set-Content -Path (Join-Path $dir 'config.json') -Encoding ascii
           $cfgBefore = [IO.File]::ReadAllBytes((Join-Path $dir 'config.json'))
           Move-Item -Path $dir -Destination $moved
           if (Test-Path $dir) { throw 'the old folder still exists after the move' }
@@ -247,7 +276,7 @@ jobs:
           $log = Join-Path $moved 'bridge.log'
           $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru
           $deadline = (Get-Date).AddSeconds(60)
-          while (-not ((Test-Path $log) -and ((Get-Content $log -Raw) -match '9118'))) {
+          while (-not ((Test-Path $log) -and ((Get-Content $log -Raw) -match "Listener 127\.0\.0\.1:$env:CI_MOVED_PORT "))) {
             $p.Refresh()
             if ($p.HasExited) { throw "tray exited early (code $($p.ExitCode)) after the folder move" }
             if ((Get-Date) -gt $deadline) { throw 'moved tray did not log its startup within 60 s' }
@@ -260,10 +289,10 @@ jobs:
             throw 'Config changed after the folder move (reset to defaults?)'
           }
           $json = Get-Content $cfg -Raw | ConvertFrom-Json
-          if (@($json.listeners)[0] -ne '127.0.0.1:9118' -or $json.upstream -ne '127.0.0.1:9119') {
+          if (@($json.listeners)[0] -ne "127.0.0.1:$env:CI_MOVED_PORT" -or $json.upstream -ne "127.0.0.1:$env:CI_UPSTREAM_PORT") {
             throw "moved Config lost its values: $($json | ConvertTo-Json -Compress)"
           }
-          if ((Get-Content $log -Raw) -notmatch '8118') { throw 'pre-move log content did not move with the folder' }
+          if ((Get-Content $log -Raw) -notmatch "listeners=\[127\.0\.0\.1:$env:CI_LISTENER_PORT\]") { throw 'pre-move log content did not move with the folder' }
           Stop-Process -Id $p.Id -Force
           Write-Host 'folder-move smoke passed'
 
@@ -295,7 +324,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $pyDir, $goDir, $cwd | Out-Null
           $pyCfg = Join-Path $pyDir 'config.json'
           $pyLog = Join-Path $pyDir 'py.log'
-          Set-Content -Path $pyCfg -Encoding ascii -Value '{"listeners": ["127.0.0.1:8118"], "upstream": "127.0.0.1:9090"}'
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') $pyCfg
           $pyExe = Join-Path $root '.venv\Scripts\python.exe'
           $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
           try {
@@ -306,11 +335,11 @@ jobs:
               if ($py.HasExited) { throw "Python incumbent exited early (code $($py.ExitCode))" }
               try {
                 $c = New-Object Net.Sockets.TcpClient
-                $c.Connect('127.0.0.1', 8118)
+                $c.Connect('127.0.0.1', [int]$env:CI_MOVED_PORT)
                 $c.Close()
                 $bound = $true
               } catch {
-                if ((Get-Date) -gt $deadline) { throw 'Python incumbent did not bind 8118 within 90 s' }
+                if ((Get-Date) -gt $deadline) { throw 'Python incumbent did not bind its Listener within 90 s' }
                 Start-Sleep -Milliseconds 250
               }
             }
@@ -345,9 +374,9 @@ jobs:
             if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Python incumbent Config changed' }
             try {
               $c = New-Object Net.Sockets.TcpClient
-              $c.Connect('127.0.0.1', 8118)
+              $c.Connect('127.0.0.1', [int]$env:CI_MOVED_PORT)
               $c.Close()
-            } catch { throw 'Python incumbent no longer serves 8118' }
+            } catch { throw 'Python incumbent no longer serves its Listener' }
             if (Test-Path (Join-Path $goDir 'config.json')) { throw 'Go-second created a Config' }
             if (Test-Path (Join-Path $goDir 'bridge.log')) { throw 'Go-second created a log' }
             if (Get-Process bridge-tray -ErrorAction SilentlyContinue) { throw 'a Go tray is still running' }
@@ -370,6 +399,7 @@ jobs:
           $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
           New-Item -ItemType Directory -Force -Path $goDir, $pyDir, $cwd | Out-Null
           Copy-Item (Join-Path $root 'go\bridge-tray.exe') (Join-Path $goDir 'bridge-tray.exe')
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') (Join-Path $goDir 'config.json')
           $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
           try {
             $cfg = Join-Path $goDir 'config.json'
@@ -384,7 +414,7 @@ jobs:
             $cfgBefore = [IO.File]::ReadAllBytes($cfg)
             $pyCfg = Join-Path $pyDir 'config.json'
             $pyLog = Join-Path $pyDir 'py.log'
-            Set-Content -Path $pyCfg -Encoding ascii -Value '{"listeners": ["127.0.0.1:8118"], "upstream": "127.0.0.1:9090"}'
+            Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') $pyCfg
             $pyExe = Join-Path $root '.venv\Scripts\python.exe'
             $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
             if (-not $py.WaitForExit(60000)) {
@@ -400,6 +430,8 @@ jobs:
             $cfgAfter = [IO.File]::ReadAllBytes($cfg)
             if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Go incumbent Config changed' }
             if (@(Get-Process bridge-tray -ErrorAction SilentlyContinue).Count -ne 1) { throw 'more than one Go tray is running' }
+            $c = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CI_MOVED_PORT)
+            $c.Close()
             Write-Host 'cross-edition contention (Go first) passed'
           } finally {
             Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue

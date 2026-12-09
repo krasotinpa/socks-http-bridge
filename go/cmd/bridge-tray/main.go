@@ -1,17 +1,13 @@
-// Command bridge-tray is the console-free portable Windows tray shell
-// (spec #71, slice #73). Build from go/:
+// Command bridge-tray is the portable Windows Bridge. Build from go/:
 //
 //	go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
-//
-// Double-clicking the exe shows the Bridge glyph in the tray with the
-// Stopped Bridge State and an Exit action; forwarding arrives in #74.
-// Config and the bounded log live next to the exe, never in the launching
-// directory.
 package main
 
 import (
+	"context"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"fyne.io/systray"
@@ -43,24 +39,72 @@ func showError(title, text string) {
 	messageBoxW.Call(0, uintptr(unsafe.Pointer(x)), uintptr(unsafe.Pointer(t)), mbOKIconError)
 }
 
-// runTray blocks in the systray loop until Exit; the menu is minimal for
-// this slice: the observable Bridge State plus Exit. systray.Run returns
-// no error (toolkit failures only reach its internal log), so runTray
-// always returns nil and trayapp's tray-failure MessageBox branch is
-// exercised solely by the fake test seam — unreachable in production
-// until a toolkit that reports errors replaces systray.Run.
-func runTray(icon []byte, state string) error {
-	systray.Run(func() {
-		systray.SetIcon(icon)
-		systray.SetTooltip("Socks HTTP Bridge — " + state)
-		stateItem := systray.AddMenuItem(state, "Bridge State (forwarding arrives in a later slice)")
-		stateItem.Disable()
+func runTray(initial trayapp.Status, serve trayapp.Session) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ready:
+		}
+		state := systray.AddMenuItem(initial.State, "Bridge State")
+		state.Disable()
+		var rows []*systray.MenuItem
+		for _, line := range initial.Diagnostics {
+			row := systray.AddMenuItem(line, "")
+			row.Disable()
+			rows = append(rows, row)
+		}
 		systray.AddSeparator()
-		exit := systray.AddMenuItem("Exit", "Exit the Bridge and release the tray guard")
+		action := systray.AddMenuItem("Stop", "Start or stop the Bridge")
+		exit := systray.AddMenuItem("Exit", "Stop the Bridge and exit")
+		// Receive menu clicks even during a slow Probe. Coalesce repeat clicks
+		// while a requested toggle is still pending.
+		toggle := make(chan struct{}, 1)
 		go func() {
-			<-exit.ClickedCh
-			systray.Quit()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-exit.ClickedCh:
+					cancel()
+					systray.Quit()
+					return
+				case <-action.ClickedCh:
+					select {
+					case toggle <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}()
-	}, func() {})
+		ticks := time.NewTicker(10 * time.Second)
+		defer ticks.Stop()
+		var previous trayapp.Status
+		serve(ctx, ticks.C, toggle, func(s trayapp.Status) {
+			if s.State != previous.State {
+				systray.SetIcon(s.Icon)
+				systray.SetTooltip("Socks HTTP Bridge — " + s.State)
+				state.SetTitle(s.State)
+				if s.State == "Stopped" {
+					action.SetTitle("Start")
+				} else {
+					action.SetTitle("Stop")
+				}
+			}
+			for i, line := range s.Diagnostics {
+				if previous.Diagnostics == nil || previous.Diagnostics[i] != line {
+					rows[i].SetTitle(line)
+				}
+			}
+			previous = s
+		})
+	}()
+	systray.Run(func() { close(ready) }, cancel)
+	cancel()
+	<-done // release Listeners and clients before the log and mutex
 	return nil
 }

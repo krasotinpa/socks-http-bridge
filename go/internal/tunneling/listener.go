@@ -20,7 +20,8 @@ func forwardError(w http.ResponseWriter, _ *http.Request, err error) {
 	http.Error(w, http.StatusText(status), status)
 }
 
-// Serve accepts clients on an already-bound TCP Listener.
+// Serve accepts clients on an already-bound TCP Listener. Closing l stops
+// forwarding and Serve returns after releasing its accepted connections.
 func Serve(l *net.TCPListener, upstream string) error {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
@@ -37,7 +38,12 @@ func Serve(l *net.TCPListener, upstream string) error {
 		ConnContext: connectionContext, Handler: handler, DisableGeneralOptionsHandler: true,
 		ReadHeaderTimeout: setupTimeout, MaxHeaderBytes: 64 << 10,
 	}
-	return srv.Serve(clientListener{l})
+	ctx, cancel := context.WithCancel(context.Background())
+	clients := &clientListener{TCPListener: l, ctx: ctx}
+	err := srv.Serve(clients)
+	cancel()
+	clients.clients.Wait()
+	return err
 }
 
 func serveHTTP(w http.ResponseWriter, r *http.Request, upstream string) {
@@ -93,18 +99,24 @@ func serveConnect(w http.ResponseWriter, r *http.Request, upstream string) {
 		forwardError(w, r, err)
 		return
 	}
-	defer remote.Close()
 	client, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
+		remote.Close()
 		return
 	}
-	defer client.Close()
+	defer client.Close() // signals completion after releasing the Upstream
+	defer remote.Close()
+	// Hijacked CONNECT streams are not owned by http.Server. A client FIN
+	// preserves pending replies, but Listener shutdown interrupts both halves.
+	stop := context.AfterFunc(clientContext(r), func() { remote.Close() })
+	defer stop()
+	tcp := client.(*clientConn).TCPConn
 	if _, err = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
 	copyHalf := func(dst *net.TCPConn, src io.Reader) {
 		if _, err := io.Copy(dst, src); err != nil {
-			client.Close()
+			tcp.Close()
 			remote.Close()
 			return
 		}
@@ -112,6 +124,6 @@ func serveConnect(w http.ResponseWriter, r *http.Request, upstream string) {
 	}
 	done := make(chan struct{})
 	go func() { copyHalf(remote, rw.Reader); close(done) }()
-	copyHalf(client.(*clientConn).TCPConn, remote)
+	copyHalf(tcp, remote)
 	<-done
 }

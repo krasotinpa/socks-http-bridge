@@ -1,12 +1,10 @@
 // Package trayapp orchestrates the portable tray startup: guard first,
 // then Config and log next to the executable, then the tray loop. Every
 // failure is a visible error (MessageBox in the real wiring) even when the
-// log could not open. Forwarding arrives in a later slice (#74); the
-// observable first-run Bridge State is Stopped.
+// log could not open. The guard outlives the forwarding session.
 package trayapp
 
 import (
-	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,12 +15,6 @@ import (
 	"github.com/krasotinpa/socks-http-bridge/go/internal/config"
 )
 
-// icon is the canonical Bridge glyph, byte-identical to the Python asset
-// (pinned by TestEmbeddedIconMatchesPythonAsset).
-//
-//go:embed assets/bridge.ico
-var icon []byte
-
 const title = "Socks HTTP Bridge"
 
 // Deps are the process seams: the real main wires os.Executable, the
@@ -31,7 +23,7 @@ type Deps struct {
 	ExePath   func() (string, error)
 	Acquire   func() (release func(), ok bool, err error)
 	ShowError func(title, text string)
-	RunTray   func(icon []byte, state string) error
+	RunTray   func(Status, Session) error
 }
 
 // Run starts the portable tray and returns the process exit code.
@@ -84,7 +76,7 @@ func Run(d Deps) int {
 	defer logger.Close()
 	logger.Info("Portable tray starting; listeners=%v upstream=%s", cfg.Listeners, cfg.Upstream)
 
-	if err := d.RunTray(icon, "Stopped"); err != nil {
+	if err := d.RunTray(stopped(cfg), session(cfg, logger)); err != nil {
 		logger.Error("Tray failed: %v", err)
 		d.ShowError(title, fmt.Sprintf("Tray failed: %v", err))
 		return 1

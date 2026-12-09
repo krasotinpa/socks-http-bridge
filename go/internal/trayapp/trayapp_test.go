@@ -15,15 +15,16 @@ import (
 // fake records the visible-error and tray seams; Config, log and file
 // effects are real, in tmp dirs. No COM, no live tray, no real mutex.
 type fake struct {
-	dir        string
-	acquireOK  bool
-	acquireErr error
-	released   bool
-	errs       []string
-	trayCalls  int
-	trayIcon   []byte
-	trayState  string
-	trayErr    error
+	dir         string
+	acquireOK   bool
+	acquireErr  error
+	released    bool
+	errs        []string
+	trayCalls   int
+	trayIcon    []byte
+	trayState   string
+	diagnostics []string
+	trayErr     error
 }
 
 func newFake(t *testing.T) *fake {
@@ -44,10 +45,11 @@ func (f *fake) deps() Deps {
 			return func() { f.released = true }, true, nil
 		},
 		ShowError: func(title, text string) { f.errs = append(f.errs, title+": "+text) },
-		RunTray: func(icon []byte, state string) error {
+		RunTray: func(status Status, _ Session) error {
 			f.trayCalls++
-			f.trayIcon = icon
-			f.trayState = state
+			f.trayIcon = status.Icon
+			f.diagnostics = status.Diagnostics
+			f.trayState = status.State
 			return f.trayErr
 		},
 	}
@@ -87,7 +89,7 @@ func TestFirstRunCreatesDefaultsNextToExeAndRunsTray(t *testing.T) {
 	if f.trayCalls != 1 || f.trayState != "Stopped" {
 		t.Errorf("tray calls=%d state=%q, want 1/Stopped", f.trayCalls, f.trayState)
 	}
-	if !bytes.Equal(f.trayIcon, icon) {
+	if !bytes.Equal(f.trayIcon, stoppedIcon) {
 		t.Error("tray did not receive the embedded Bridge glyph")
 	}
 	if !f.released {
@@ -104,6 +106,18 @@ func TestExistingConfigIsNotOverwritten(t *testing.T) {
 	}
 	if got := string(f.read(t, "config.json")); got != body {
 		t.Errorf("existing Config rewritten:\n%s", got)
+	}
+}
+
+func TestStoppedTrayIdentifiesEveryConfiguredEndpoint(t *testing.T) {
+	f := newFake(t)
+	f.write(t, "config.json", `{"listeners":["127.0.0.1:8123","127.0.0.2:8123"],"upstream":"127.0.0.1:9123"}`)
+	if Run(f.deps()) != 0 {
+		t.Fatal(f.errs)
+	}
+	want := []string{"Listener 127.0.0.1:8123 — stopped", "Listener 127.0.0.2:8123 — stopped", "Upstream 127.0.0.1:9123 — not probed"}
+	if !reflect.DeepEqual(f.diagnostics, want) {
+		t.Fatalf("diagnostics = %q, want %q", f.diagnostics, want)
 	}
 }
 
