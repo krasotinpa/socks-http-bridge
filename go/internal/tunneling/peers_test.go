@@ -47,10 +47,10 @@ func loopback(t *testing.T) *net.TCPListener {
 	return l.(*net.TCPListener)
 }
 
-func listener(t *testing.T, upstream *net.TCPListener) *url.URL {
+func listener(t *testing.T, upstream string) *url.URL {
 	t.Helper()
 	l := loopback(t)
-	go tunneling.Serve(l, upstream.Addr().String())
+	go tunneling.Serve(l, upstream)
 	return &url.URL{Scheme: "http", Host: l.Addr().String()}
 }
 
@@ -97,23 +97,27 @@ func carry(t *testing.T, up *net.TCPListener, host string, port uint16, target s
 		if err := readDestination(c, host, port); err != nil {
 			return err
 		}
-		// Route only to the fixture's loopback address, never by name.
-		dst, err := net.DialTimeout("tcp", target, limit)
-		if err != nil {
-			return err
-		}
-		defer dst.Close()
-		dst.SetDeadline(time.Now().Add(lifetime))
-		if _, err = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
-			return err
-		}
-		done := make(chan struct{})
-		go func() { io.Copy(dst, c); dst.(*net.TCPConn).CloseWrite(); close(done) }()
-		io.Copy(c, dst)
-		c.CloseWrite()
-		<-done
-		return nil
+		return relayTarget(c, target, lifetime)
 	})
+}
+
+func relayTarget(c *net.TCPConn, target string, lifetime time.Duration) error {
+	// Route only to the fixture's loopback address, never by name.
+	dst, err := net.DialTimeout("tcp", target, limit)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	dst.SetDeadline(time.Now().Add(lifetime))
+	if _, err = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() { io.Copy(dst, c); dst.(*net.TCPConn).CloseWrite(); close(done) }()
+	io.Copy(c, dst)
+	c.CloseWrite()
+	<-done
+	return nil
 }
 
 func refuse(t *testing.T, up *net.TCPListener, fault string, port uint16) {
@@ -122,12 +126,17 @@ func refuse(t *testing.T, up *net.TCPListener, fault string, port uint16) {
 		if err := expectBytes(c, []byte{5, 1, 0}); err != nil {
 			return err
 		}
-		reply := []byte{5, 255}
-		if fault == "destination unreachable" {
+		var reply []byte
+		switch fault {
+		case "no acceptable method":
+			reply = []byte{5, 255}
+		case "destination unreachable":
 			if err := readDestination(c, "localhost", port); err != nil {
 				return err
 			}
 			reply = []byte{5, 4, 0, 1, 127, 0, 0, 1, 0, 0}
+		default:
+			return fmt.Errorf("unknown Upstream fault: %q", fault)
 		}
 		if _, err := c.Write(reply); err != nil {
 			return err
@@ -142,6 +151,15 @@ func refuse(t *testing.T, up *net.TCPListener, fault string, port uint16) {
 	})
 }
 
+func await(t *testing.T, signal <-chan struct{}, event string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(limit):
+		t.Fatalf("timed out waiting for %s", event)
+	}
+}
+
 func expectBytes(r io.Reader, want []byte) error {
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(r, got); err != nil {
@@ -153,7 +171,7 @@ func expectBytes(r io.Reader, want []byte) error {
 	return nil
 }
 
-func openTunnel(t *testing.T, proxy *url.URL, lifetime time.Duration) (*net.TCPConn, *bufio.Reader) {
+func tcpClient(t *testing.T, proxy *url.URL, lifetime time.Duration) *net.TCPConn {
 	t.Helper()
 	c, err := net.DialTimeout("tcp", proxy.Host, limit)
 	if err != nil {
@@ -161,6 +179,12 @@ func openTunnel(t *testing.T, proxy *url.URL, lifetime time.Duration) (*net.TCPC
 	}
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(lifetime))
+	return c.(*net.TCPConn)
+}
+
+func openTunnel(t *testing.T, proxy *url.URL, lifetime time.Duration) (*net.TCPConn, *bufio.Reader) {
+	t.Helper()
+	c := tcpClient(t, proxy, lifetime)
 	fmt.Fprint(c, "CONNECT via-upstream.invalid:443 HTTP/1.1\r\nHost: via-upstream.invalid:443\r\n\r\n")
 	reader := bufio.NewReader(c)
 	resp, err := http.ReadResponse(reader, &http.Request{Method: "CONNECT"})
@@ -170,17 +194,12 @@ func openTunnel(t *testing.T, proxy *url.URL, lifetime time.Duration) (*net.TCPC
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.Status)
 	}
-	return c.(*net.TCPConn), reader
+	return c, reader
 }
 
 func statusFor(t *testing.T, proxy *url.URL, request string) int {
 	t.Helper()
-	c, err := net.DialTimeout("tcp", proxy.Host, limit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(limit))
+	c := tcpClient(t, proxy, limit)
 	fmt.Fprint(c, request+"\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {

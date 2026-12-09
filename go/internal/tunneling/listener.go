@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"time"
 )
 
 func forwardError(w http.ResponseWriter, _ *http.Request, err error) {
@@ -21,15 +22,55 @@ func forwardError(w http.ResponseWriter, _ *http.Request, err error) {
 
 // Serve accepts clients on an already-bound TCP Listener.
 func Serve(l *net.TCPListener, upstream string) error {
-	forward := httputil.ReverseProxy{
-		ErrorHandler: forwardError,
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			if r.URL.Scheme != "http" || r.URL.Hostname() == "" || r.URL.User != nil || strings.HasSuffix(r.URL.Host, ":") {
+				http.Error(w, "Bad Request", http.StatusBadRequest)
+				return
+			}
+			serveHTTP(w, r, upstream)
+			return
+		}
+		serveConnect(w, r, upstream)
+	})
+	srv := http.Server{
+		ConnContext: connectionContext, Handler: handler, DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout: setupTimeout, MaxHeaderBytes: 64 << 10,
+	}
+	return srv.Serve(clientListener{l})
+}
+
+func serveHTTP(w http.ResponseWriter, r *http.Request, upstream string) {
+	ctx, cancel := context.WithCancel(clientContext(r))
+	defer cancel()
+	// A graceful full disconnect looks like CloseWrite until another write.
+	// Bound an unanswered request in that case, not an established stream.
+	headers := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() {
+		timer := time.NewTimer(setupTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-headers:
+		case <-ctx.Done():
+		}
+	})
+	defer stop()
+	proxy := httputil.ReverseProxy{
+		ErrorHandler:   forwardError,
+		ModifyResponse: func(*http.Response) error { close(headers); return nil },
 		// The client's absolute URL already names the origin. ReverseProxy strips
 		// hop-by-hop credentials and writes origin-form requests through our dialer.
-		Rewrite: func(*httputil.ProxyRequest) {},
+		Rewrite: func(p *httputil.ProxyRequest) {
+			// Routing uses only the validated authority. The origin owns query syntax.
+			p.Out.URL.RawQuery = p.In.URL.RawQuery
+		},
 		Transport: &http.Transport{
 			DisableCompression: true,
 			DisableKeepAlives:  true,
-			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			// With no connection reuse, this SOCKS negotiation belongs only to this request.
+			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
 				conn, err := dialUpstream(ctx, upstream, addr)
 				if err != nil {
 					return nil, err
@@ -38,19 +79,8 @@ func Serve(l *net.TCPListener, upstream string) error {
 			},
 		},
 	}
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			if r.URL.Scheme != "http" || r.URL.Hostname() == "" || r.URL.User != nil || strings.HasSuffix(r.URL.Host, ":") {
-				http.Error(w, "Bad Request", http.StatusBadRequest)
-				return
-			}
-			forward.ServeHTTP(w, r)
-			return
-		}
-		serveConnect(w, r, upstream)
-	})
-	srv := http.Server{Handler: handler, DisableGeneralOptionsHandler: true, ReadHeaderTimeout: setupTimeout, MaxHeaderBytes: 64 << 10}
-	return srv.Serve(l)
+
+	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 func serveConnect(w http.ResponseWriter, r *http.Request, upstream string) {
@@ -58,7 +88,7 @@ func serveConnect(w http.ResponseWriter, r *http.Request, upstream string) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	remote, err := dialUpstream(r.Context(), upstream, r.RequestURI)
+	remote, err := dialUpstream(clientContext(r), upstream, r.RequestURI)
 	if err != nil {
 		forwardError(w, r, err)
 		return
@@ -82,6 +112,6 @@ func serveConnect(w http.ResponseWriter, r *http.Request, upstream string) {
 	}
 	done := make(chan struct{})
 	go func() { copyHalf(remote, rw.Reader); close(done) }()
-	copyHalf(client.(*net.TCPConn), remote)
+	copyHalf(client.(*clientConn).TCPConn, remote)
 	<-done
 }

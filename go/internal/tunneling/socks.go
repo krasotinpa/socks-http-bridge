@@ -33,7 +33,14 @@ func dialUpstream(ctx context.Context, upstream, dest string) (*net.TCPConn, err
 	}
 	c := conn.(*net.TCPConn)
 	c.SetDeadline(time.Now().Add(setupTimeout))
-	if err = negotiate(c, host, uint16(port)); err != nil {
+	// End an interrupted setup immediately; never leave this callback armed
+	// on a successfully established Tunnel.
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	err = negotiate(c, host, uint16(port))
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
 		c.Close()
 		return nil, err
 	}
