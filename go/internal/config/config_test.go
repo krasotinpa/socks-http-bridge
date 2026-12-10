@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Semantics mirror src/socks_http_bridge/config.py (Python edition).
+// Semantics mirror the retired Python edition's config.
 
 func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")

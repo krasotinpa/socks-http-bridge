@@ -1,8 +1,7 @@
-// Package singleinstance is the session-scoped tray guard shared with the
-// Python edition: CreateMutexW on the same name (tray.py MUTEX_NAME),
-// acquired before binding or mutating any state. The OS releases the mutex
-// when the holding process exits, so a crashed Bridge never locks out the
-// next launch.
+// Package singleinstance is the session-scoped tray guard: CreateMutexW on
+// the shared name Local\SocksHttpBridgeTray (ADR-0006), acquired before
+// binding or mutating any state. The OS releases the mutex when the holding
+// process exits, so a crashed Bridge never locks out the next launch.
 package singleinstance
 
 import (
@@ -12,10 +11,11 @@ import (
 	"unsafe"
 )
 
-// MutexName must stay byte-identical to src/socks_http_bridge/tray.py.
+// MutexName is the shared tray guard name (ADR-0006), pinned by the
+// name-identity test.
 const MutexName = `Local\SocksHttpBridgeTray`
 
-// errorAlreadyExists is Win32 ERROR_ALREADY_EXISTS (tray.py pins 183).
+// errorAlreadyExists is Win32 ERROR_ALREADY_EXISTS (183).
 const errorAlreadyExists syscall.Errno = 183
 
 var (

@@ -5,16 +5,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
 
 // Hermetic contention tests: every test uses a private mutex name through
-// the same BRIDGE_MUTEX_NAME seam Python's tray.py exposes (issue #28),
-// so a live Bridge on the dev machine is never touched.
+// the BRIDGE_MUTEX_NAME seam (issue #28), so a live Bridge on the dev
+// machine is never touched.
 
 func privateName(t *testing.T) string {
 	t.Helper()
@@ -120,19 +118,11 @@ func TestOutrightFailureIsDistinctFromContention(t *testing.T) {
 	}
 }
 
-func TestMutexNameMatchesPythonEdition(t *testing.T) {
-	// Cross-edition pin: the guard must stay byte-identical to tray.py's
-	// MUTEX_NAME so Python and Go contend on the same session mutex.
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "src", "socks_http_bridge", "tray.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`MUTEX_NAME = "([^"]*)"`).FindSubmatch(data)
-	if m == nil {
-		t.Fatal("MUTEX_NAME literal not found in tray.py")
-	}
-	pythonName := strings.ReplaceAll(string(m[1]), `\\`, `\`)
-	if pythonName != MutexName {
-		t.Errorf("Go MutexName %q != Python %q", MutexName, pythonName)
+func TestMutexNameIsTheSharedTrayGuard(t *testing.T) {
+	// Name-identity pin (ADR-0006): the guard keeps the shared session
+	// mutex name the retired Python edition used, so old and new installs
+	// never run side by side.
+	if MutexName != `Local\SocksHttpBridgeTray` {
+		t.Errorf("MutexName = %q, want the shared tray guard name", MutexName)
 	}
 }

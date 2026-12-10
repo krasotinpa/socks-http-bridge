@@ -9,8 +9,8 @@ import (
 	"unsafe"
 )
 
-// Semantics mirror Python RotatingFileHandler(maxBytes, backupCount=2)
-// in src/socks_http_bridge/__main__.py: roll over before a record would
+// Semantics mirror Python RotatingFileHandler(maxBytes, backupCount=2):
+// roll over before a record would
 // exceed the cap, keep at most two backups, oldest dropped.
 
 func writeRecords(t *testing.T, l *Logger, n int) {

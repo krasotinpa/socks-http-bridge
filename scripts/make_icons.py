@@ -3,8 +3,7 @@
 Run from the repo root: uv run python scripts/make_icons.py
 Writes the four multi-size ICOs the portable Go tray embeds
 (go/internal/trayapp/assets). Self-contained tooling: it imports no
-application code. The Python edition's committed PNG/ICO assets are frozen
-and loaded as-is; this tool no longer writes them.
+application code.
 """
 
 from pathlib import Path
@@ -58,9 +57,9 @@ def draw_glyph(colour: tuple[int, int, int, int],
 def main() -> None:
     ASSETS.mkdir(parents=True, exist_ok=True)
     for name, rgb in GLYPHS.items():
-        # bridge.ico is byte-identical to the Python asset (black matte,
-        # issue #68); the Go state icons matte transparency with their own
-        # colour (issue #82). Reproduce each so regeneration is idempotent.
+        # bridge.ico keeps the canonical black matte (issue #68); the Go
+        # state icons matte transparency with their own colour (issue #82).
+        # Reproduce each so regeneration is idempotent.
         bg = (0, 0, 0, 0) if name == "bridge" else (*rgb, 0)
         path = ASSETS / f"{name}.ico"
         draw_glyph((*rgb, 255), scale=4, bg=bg).save(

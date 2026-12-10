@@ -27,8 +27,7 @@ GO_ASSETS = REPO_ROOT / "go" / "internal" / "trayapp" / "assets"
 # The embedded Go assets are the external truth, not the generator's table.
 EMBEDDED = sorted(p.name for p in GO_ASSETS.glob("*.ico"))
 ICO_SIZES = {(s, s) for s in (16, 24, 32, 48, 64, 128, 256)}
-# Bridge State colours pinned literally, independent of the generator and of
-# the Python STATE_COLORS the tooling must not import.
+# Bridge State colours pinned literally, independent of the generator.
 STATE_RGB = {"bridge": (0, 160, 0), "stopped": (128, 128, 128),
              "degraded": (230, 160, 0), "error": (200, 0, 0)}
 GREEN = (*STATE_RGB["bridge"], 255)

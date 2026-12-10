@@ -1,7 +1,8 @@
 """Disposable Windows CI Upstream and HTTP origin; run in a fresh scratch folder.
 
-PYTHONPATH points at the repository's tests/ fixtures. The stop file belongs to
-this job only; keeping both sockets open across steps prevents port reuse.
+The loopback fixtures sit beside this script (go/testdata). The stop file
+belongs to this job only; keeping both sockets open across steps prevents
+port reuse.
 """
 
 import time

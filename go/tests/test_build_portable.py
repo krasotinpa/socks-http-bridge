@@ -1,6 +1,6 @@
 """Tests for go/scripts/build_portable.py (issue #77, spec #71).
 
-Housed under /go (excluded from the Python sdist, ADR-0005): the builder
+Housed under /go: the builder
 serves only the Go candidate. Collected by a normal `pytest` run via
 testpaths. Headless: the subprocess seam is fake -- git answers from the
 rig and a fake go build writes known exe bytes. ZIP assembly, naming, the

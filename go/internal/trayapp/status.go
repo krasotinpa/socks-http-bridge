@@ -11,8 +11,8 @@ import (
 	"github.com/krasotinpa/socks-http-bridge/go/internal/config"
 )
 
-// icon is the canonical Bridge glyph, byte-identical to the Python asset
-// (pinned by TestEmbeddedIconMatchesPythonAsset).
+// icon is the canonical Bridge glyph, byte-identical to the committed
+// assets/bridge.ico (pinned by TestEmbeddedIconMatchesCommittedAsset).
 //
 //go:embed assets/bridge.ico
 var icon []byte

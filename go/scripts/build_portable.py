@@ -7,7 +7,7 @@ Builds ONLY from an exact committed revision: --revision (default HEAD)
 must resolve to the checked-out commit and the tree must be clean, so
 BUILD-INFO.txt inside the ZIP names the very source it was built from.
 The version comes from pyproject.toml -- the single source of truth
-shared with the Python edition (ADR-0003); the target is windows-x64.
+for the builder and release tags (ADR-0006); the target is windows-x64.
 
 ZIP members: bridge-tray.exe (self-contained, console-free), README.txt
 (extract/double-click/Exit/update/rollback), config.example.json (never

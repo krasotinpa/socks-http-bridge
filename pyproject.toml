@@ -9,38 +9,24 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 requires-python = ">=3.13"
-dependencies = [
-    "pystray>=0.19",
-    "Pillow>=10.0",
-]
 
-[project.scripts]
-socks-http-bridge = "socks_http_bridge.__main__:main"
+# Dev-only tooling manifest (ADR-0006): the version above is the single
+# source of truth for the portable builder and release tags. No runtime
+# dependencies, package build or console entry point -- the product is the
+# Go edition; Python builds and checks it.
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
     "mypy>=1.11",
+    "Pillow>=10.0",
 ]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["src/socks_http_bridge"]
-
-[tool.hatch.build.targets.sdist]
-# The optional portable Go edition ships from source/releases, not the
-# Python sdist (ADR-0005).
-exclude = ["/go"]
 
 [tool.pytest.ini_options]
 # go/tests holds the self-contained tooling tests (portable-candidate builder,
-# CI driver, icon generator; housed under /go, excluded from the sdist); a
-# normal repo check still collects them.
-testpaths = ["tests", "go/tests"]
+# CI driver, icon generator).
+testpaths = ["go/tests"]
 
 [tool.mypy]
-files = ["src"]
+files = ["scripts", "go/scripts", "go/testdata"]
