@@ -49,11 +49,11 @@ Tunnels are dropped and clients reconnect on their own.
 _Avoid_: save (saving the file is only part of Apply), reload
 
 **Autostart**:
-Launching the Bridge at Windows logon via a Startup shortcut managed from the
-settings window.
+Launching the Bridge at Windows logon via a one-time Startup shortcut the
+user creates and manages (`shell:startup`); not a Settings feature.
 _Avoid_: autorun, boot
 
 **Config**:
-The persisted settings of the Bridge: Listeners, Upstream, Autostart, Probe
-interval, log path, and Exit IP Test URL.
+The persisted settings of the Bridge: Listeners and Upstream, stored in
+`config.json` next to the executable.
 _Avoid_: settings (the window is Settings; the data is Config), preferences

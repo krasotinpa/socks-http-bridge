@@ -1,5 +1,5 @@
-Socks HTTP Bridge - portable edition for Windows x64
-====================================================
+Socks HTTP Bridge - portable Bridge for Windows x64
+===================================================
 
 A self-contained tray Bridge: no Python, Go, uv, installer, service or
 administrator rights. Extract and double-click; the only network traffic
@@ -54,9 +54,10 @@ Start
    failed to bind/unreachable, white inactive/not probed. The full
    details stay in the menu under the Bridge State item.
 
-Only one Bridge runs per Windows session. If another Bridge (this
-edition or the Python edition) already holds the tray, a second launch
-explains itself and exits without touching the running one.
+Only one Bridge runs per Windows session. If another Bridge already
+holds the tray (for example a Python install you have not migrated
+yet), a second launch explains itself and exits without touching the
+running one.
 
 Exit
 ----
@@ -84,6 +85,34 @@ Keep a copy of the previous bridge-tray.exe (or the whole previous
 folder) before updating. To roll back: Exit, replace bridge-tray.exe
 with the previous copy, and start again. config.json and bridge.log are
 untouched in either direction, so your settings survive the rollback.
+
+Autostart (one-time Startup shortcut)
+-------------------------------------
+The Bridge has no Autostart setting; logon autostart is a Startup
+shortcut you create once:
+1. Win+R, type shell:startup, press Enter.
+2. Create a shortcut to bridge-tray.exe in that folder (right-click ->
+   New -> Shortcut, or right-drag the exe into the folder and choose
+   "Create shortcuts here").
+The tray then starts at logon; Config and log stay next to the exe.
+After moving the Bridge folder, point the shortcut at the new exe
+location. To stop autostarting, delete the shortcut.
+
+Migration from the Python edition
+---------------------------------
+The Python edition is retired; your settings move manually, once:
+1. Exit the Python tray (tray menu -> Exit).
+2. Extract this ZIP into a writable folder (see Start above).
+3. Copy your Listeners and Upstream from the old Config
+   (%LOCALAPPDATA%\socks-http-bridge\config.json) into config.json next
+   to bridge-tray.exe - including any WSL Listener. Keep only the
+   "listeners" and "upstream" fields (config.example.json shows the
+   shape); the Python-only fields do not apply.
+4. Create the Startup shortcut (see Autostart above).
+5. Delete the old app directory %LOCALAPPDATA%\socks-http-bridge\app
+   and the old SocksHttpBridge.lnk Startup shortcut. Delete the whole
+   %LOCALAPPDATA%\socks-http-bridge directory too once the new Bridge
+   is verified and you no longer need the old Config and log.
 
 Endpoint protection is user-managed
 -----------------------------------

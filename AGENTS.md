@@ -20,20 +20,29 @@ conversation has one reader, the repository has many.
 - Implementation follows the matt-pocock implement skill: tdd at the agreed seams,
   regular typecheck and single-file test runs, full suite at the end, then the
   code-review skill before opening the PR.
-- **Checks**: CI (`.github/workflows/ci.yml`) runs lint, typecheck and tests on Windows
-  (Python 3.13 + 3.15) for every PR and push to main. Still run the checks locally before
-  opening or updating a PR and put a summary of what ran and how it ended in the PR body:
+- **Checks**: CI (`.github/workflows/ci.yml`) runs the Python tooling checks
+  (lint, typecheck, tests on Windows, Python 3.13 + 3.15) and the Go checks
+  (`go vet`, `go test`, portable ZIP build + isolated smokes) for every PR and
+  push to main. Still run the checks locally before opening or updating a PR
+  and put a summary of what ran and how it ended in the PR body:
 
   ```
   uv run pytest
   uv run ruff check .
-  uv run mypy src
+  uv run mypy
   ```
 
-  The project is uv-managed: `uv sync` creates `.venv` and installs the runtime and
-  dev dependencies; `uv run` executes commands inside that environment. If uv
-  cannot find the install-manager Python on its own, pass
-  `--python %LOCALAPPDATA%\Python\bin\python.exe` to `uv sync`.
+  ```
+  cd go
+  go vet ./...
+  go test ./...
+  ```
+
+  The project is uv-managed: `uv sync` creates `.venv` and installs the dev
+  tooling dependencies (the application itself is Go); `uv run` executes
+  commands inside that environment. If uv cannot find the install-manager
+  Python on its own, pass `--python %LOCALAPPDATA%\Python\bin\python.exe` to
+  `uv sync`.
 
 ## Scope of a change
 
@@ -67,23 +76,23 @@ conversation has one reader, the repository has many.
 
 - Development machine: Windows 11, git-bash shell with MSYS path conversion disabled —
   pass `C:/...` forward-slash paths to native tools (python, git, taskkill), never `/c/...`.
-- Python: install-manager shims at `%LOCALAPPDATA%\Python\bin` (3.15);
-  `pythonw.exe` alongside it runs the tray app without a console.
-- Runtime dependencies: `pystray`, `Pillow` (tray icon), stdlib `tkinter` (settings window).
-  The bridge core itself stays stdlib-only.
-- Defender silently deletes downloaded Go proxy binaries — the stable/default edition
-  stays pure Python (ADR-0002); the optional portable Go edition (ADR-0005) is built
-  locally, not downloaded. After downloading any executable, verify the file still exists.
+- Python: install-manager shims at `%LOCALAPPDATA%\Python\bin` (3.15); Python
+  runs the build tooling and its tests, not the application.
+- Dependencies: the Go application uses stdlib plus the tray toolkit
+  (`fyne.io/systray`); the Python tooling uses `Pillow` (icon generation) and
+  pytest/ruff/mypy.
+- Defender silently deletes downloaded Go proxy binaries — the portable Go
+  edition is built locally, not downloaded (ADR-0006). After downloading any
+  executable, verify the file still exists.
 
-## Go edition (optional, portable)
+## Go edition (the only edition)
 
-The optional Windows x64 portable tray (ADR-0005, spec #71) lives in `go/` —
-ONE module `github.com/krasotinpa/socks-http-bridge/go` (`go.mod` at `go/`),
-packages `cmd/` + `internal/`. Later slices (#74 forwarding, #75 states,
-#76 Settings) add packages to the same module; never create a second
-`go.mod` or move the module root. Python files and the stable installer stay
-untouched by Go work; the Python sdist excludes `go/` (ADR-0005) so the
-Python source artifacts are unchanged.
+The Windows x64 portable tray (ADR-0005, Go-only decision in ADR-0006) lives
+in `go/` — ONE module `github.com/krasotinpa/socks-http-bridge/go` (`go.mod`
+at `go/`), packages `cmd/` + `internal/`. New work adds packages to the same
+module; never create a second `go.mod` or move the module root. The Python
+edition is deleted (#92); the remaining Python files are build tooling and
+its tests.
 
 ```
 cd go
@@ -94,6 +103,6 @@ go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
 
 Dependencies stay minimal: stdlib plus the tray toolkit (`fyne.io/systray`).
 Portable Config and the bounded log live next to the exe; the tray guard
-shares Python's mutex `Local\SocksHttpBridgeTray`. Tests stay hermetic —
-tmp dirs and private mutex names via `BRIDGE_MUTEX_NAME`; the real
-double-click acceptance is the maintainer gate (#79).
+mutex is `Local\SocksHttpBridgeTray`. Tests stay hermetic — tmp dirs and
+private mutex names via `BRIDGE_MUTEX_NAME`; the real double-click
+acceptance is a maintainer gate.

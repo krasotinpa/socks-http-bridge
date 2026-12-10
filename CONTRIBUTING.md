@@ -8,8 +8,8 @@ which documents the same rules in more detail.
 
 - **Repository artifacts are in English**: code, comments, commit messages,
   issues, pull requests, and docs.
-- **The Bridge is a Windows application** — the tray, Autostart, and parts of
-  the test suite use Windows APIs. Develop and run the checks on Windows.
+- **The Bridge is a Windows application** — the tray and parts of the test
+  suite use Windows APIs. Develop and run the checks on Windows.
 - **Domain language**: read [GLOSSARY.md](GLOSSARY.md) before naming things.
   Bridge, Listener, Upstream, Tunnel, Config, and Apply have precise meanings;
   use the glossary's terms.
@@ -25,20 +25,29 @@ which documents the same rules in more detail.
    can go straight to a PR.
 2. **Every change lives on its own feature branch.** `main` moves only through
    merged pull requests.
-3. **Set up with [uv](https://docs.astral.sh/uv/)** (Python 3.13 or newer):
+3. **Set up the tooling with [uv](https://docs.astral.sh/uv/)** (Python 3.13
+   or newer) and install [Go](https://go.dev/dl/) (the version pinned in
+   `go/go.mod` or newer). The application is the Go tray in `go/`; uv
+   manages only the Python build tooling and its tests:
 
    ```
    uv sync
    ```
 
-   `uv sync` creates `.venv` and installs the runtime and dev dependencies;
+   `uv sync` creates `.venv` and installs the dev tooling dependencies;
    `uv run <command>` executes inside that environment.
 4. **Run the checks before opening or updating a PR**:
 
    ```
    uv run pytest
    uv run ruff check .
-   uv run mypy src
+   uv run mypy
+   ```
+
+   ```
+   cd go
+   go vet ./...
+   go test ./...
    ```
 
    Put a summary of what ran and how it ended in the PR body.
@@ -57,8 +66,9 @@ which documents the same rules in more detail.
 ## Tests
 
 - Test external behaviour, not implementation details.
-- Keep tests hermetic, like the existing suite: ephemeral ports (bind port 0),
-  never touch a live Bridge or Upstream, tkinter roots withdrawn without a
-  mainloop, process and shortcut seams mocked.
+- Keep tests hermetic, like the existing suites: Go tests use tmp dirs,
+  ephemeral ports (bind port 0) and private mutex names via
+  `BRIDGE_MUTEX_NAME`; Python tooling tests never touch a live Bridge or
+  Upstream.
 - Size tests like the neighbouring files: roughly one focused test per stated
   behaviour.

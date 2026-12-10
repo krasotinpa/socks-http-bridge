@@ -20,95 +20,88 @@ any VPN that provides a local SOCKS5 proxy.
 
 ## What it does
 
-- One `pythonw.exe` process, no console; tray icon shows state:
-  green — running, amber — degraded (a Listener could not bind, the others
-  serve), grey — stopped, red — error (no Listener bound or Upstream
+- One `bridge-tray.exe` process, no console; tray icon shows the Bridge State:
+  green — Running, amber — Degraded (a Listener could not bind, the others
+  serve), grey — Stopped, red — Error (no Listener bound or Upstream
   unreachable). Hover the icon for per-Listener and Upstream status.
-- Tray menu: the `listen → socks` address line, Stop/Start, Open log,
-  Exit IP Test, Settings (multiple Listeners, SOCKS Upstream, Windows
-  Autostart, Apply on the fly), About… (name, version, license, repository
-  link), Exit.
-- Config: `%LOCALAPPDATA%\socks-http-bridge\config.json`.
-- Autostart via a Startup shortcut managed from Settings; single-instance mutex.
-- Core: CONNECT tunnels + plain-HTTP forwarding, SOCKS5 with remote DNS (ATYP=3),
-  no idle timeout on tunnels (long-lived SSE/WebSocket), TCP_NODELAY, correct
-  half-close, rotating log.
+- Tray menu: Bridge State with per-Listener and Upstream lines, Start/Stop,
+  Settings… (multiple Listeners, SOCKS5 Upstream, Apply on the fly),
+  Exit IP Test (public IP, country, city, ASN/org), Open Log, About…
+  (version, license, project URL), Exit.
+- Config: `config.json` next to the executable — Listeners and Upstream.
+  The bounded, rotating log `bridge.log` lives there too.
+- Autostart via a one-time user-managed Startup shortcut (see below);
+  single-instance guard per Windows session.
+- Core: CONNECT tunnels + plain-HTTP forwarding, SOCKS5 with remote DNS
+  (ATYP=3), no idle timeout on tunnels (long-lived SSE/WebSocket), correct
+  half-close.
 
 ## Install
 
-### One-liner (recommended)
+Windows x64. No Python, Go, uv, git or installer needed — the Bridge ships
+as a portable ZIP. A VPN with a local SOCKS5 proxy (the Upstream) must be
+running — e.g. AdGuard VPN on `127.0.0.1:9090`; any other SOCKS5 address
+works too, change it in Settings.
 
-Windows only. No git, no Python, no uv needed up front — the bootstrapper
-acquires uv (and Python through uv) itself. A VPN with a local SOCKS5 proxy
-(the Upstream) must be running — e.g. AdGuard VPN on `127.0.0.1:9090`; any
-other SOCKS5 address works too, change it in Settings.
+1. Download `socks-http-bridge-portable-<version>-windows-x64.zip` and its
+   `.sha256` sidecar from
+   [GitHub Releases](https://github.com/krasotinpa/socks-http-bridge/releases).
+2. Verify the ZIP before running anything. In PowerShell, from the folder
+   holding the ZIP:
 
-Paste into PowerShell:
+   ```
+   Get-FileHash .\socks-http-bridge-portable-<version>-windows-x64.zip -Algorithm SHA256
+   ```
 
-```
-powershell -ExecutionPolicy ByPass -NoProfile -Command "irm https://raw.githubusercontent.com/krasotinpa/socks-http-bridge/main/scripts/install.ps1 | iex"
-```
+   The Hash must equal the hex digest in the `.sha256` file.
+3. Extract ALL files into a writable folder, e.g. `Documents\Bridge`. Keep
+   the files together: Config and log follow the executable, not the
+   working directory you launch from.
+4. Double-click `bridge-tray.exe`. First launch writes `config.json` with
+   loopback-only defaults (Listener `127.0.0.1:8118`, Upstream
+   `127.0.0.1:9090`) and starts `bridge.log`. An existing `config.json` is
+   never replaced, and an invalid one produces a visible error instead of a
+   silent reset.
+5. Open Settings… from the tray menu, set your Listeners and Upstream, then
+   Apply. Point your HTTP clients at a configured Listener.
 
-The Bridge is installed to `%LOCALAPPDATA%\socks-http-bridge\app`, the
-Startup shortcut `SocksHttpBridge.lnk` is created, the tray starts (unless
-another tray instance already holds the single-instance mutex), and the
-first configured Listener (default `127.0.0.1:8118`) is verified. The
-summary prints the client environment variables and the Exit IP Test hint. Failures are fail-fast: re-run the same one-liner to
-retry.
+The executable is unsigned: SmartScreen or your antivirus may warn about or
+quarantine it. That is your endpoint-protection policy at work, not Bridge
+behavior — the Bridge never changes antivirus settings or exclusions. The
+`README.txt` inside the ZIP covers the full lifecycle.
 
-The `irm | iex` form cannot pass parameters — environment variables are the
-overrides. Set `$env:BRIDGE_DRYRUN = '1'` before the one-liner to print the
-plan without changes.
+### Update and rollback
 
-### Update
+Manual, preserves your data:
 
-Re-run the same one-liner — install and update converge:
+1. Exit the Bridge (tray menu → Exit). Active Tunnels drop and clients
+   reconnect on their own — update at a convenient moment.
+2. Verify the new ZIP against its `.sha256` sidecar.
+3. Extract the new ZIP into a separate staging folder.
+4. Copy the distribution files — `bridge-tray.exe`, `README.txt`,
+   `config.example.json`, `BUILD-INFO.txt` — over the old ones in your
+   Bridge folder. Never copy over `config.json` or `bridge.log`: they are
+   your data and are not in the ZIP.
+5. Double-click `bridge-tray.exe` again. Your Listeners, Upstream and log
+   history are picked up unchanged.
 
-- An up-to-date re-run with the tray running is a no-op: nothing is stopped.
-- An update restarts the tray to load the new code: **active Tunnels drop
-  and clients reconnect on their own**, as with Apply. Update at a
-  convenient moment.
-- A fresh install never stops a running process; only an update restarts
-  the tray.
+Rollback: keep a copy of the previous `bridge-tray.exe` (or the whole
+previous folder) before updating. To roll back: Exit, replace the exe with
+the previous copy, start again. Config and log are untouched in either
+direction.
 
-Channels: `stable` (the latest GitHub Release) is the default; `main` (the
-latest committed code) is an explicit choice. Set `$env:BRIDGE_CHANNEL =
-'main'` before the one-liner to switch. The choice is persisted in the
-install marker, so a bare re-run never silently switches a `main` install
-back to `stable`.
+### Autostart
 
-### From source (contributors)
+Autostart is a one-time Startup shortcut you manage yourself — there is no
+Autostart setting in Settings:
 
-Prerequisites: Windows with [uv](https://docs.astral.sh/uv/) and Python
-3.13+ (uv can install Python for you), and a VPN with a local SOCKS5 proxy
-(the Upstream) running. From the repo root:
+1. Win+R → `shell:startup` → Enter.
+2. Create a shortcut to `bridge-tray.exe` in that folder (right-click →
+   New → Shortcut, or right-drag the exe into the folder → "Create
+   shortcuts here").
 
-```
-uv run python scripts/install.py
-```
-
-Use `--dry-run` first to print the planned actions without side effects. If uv
-cannot find Python on its own, point it at your interpreter:
-`uv sync --python <path-to-python.exe>`.
-
-What the script does, in order:
-
-1. `uv sync` — dependencies first, so a broken sync aborts before anything
-   else is touched. uv is found via `UV_BIN`, then `PATH`, then the
-   install-manager layout under `%LOCALAPPDATA%\Python`.
-2. Creates the Startup shortcut `SocksHttpBridge.lnk` targeting
-   `.venv\Scripts\pythonw.exe -m socks_http_bridge --tray`. Other `.lnk`
-   files are never touched.
-3. Starts the tray app detached (no console). Re-runs are safe: an
-   already-correct shortcut and an already-running tray are skipped
-   (single-instance mutex). The script never stops a running process:
-   after `git pull`, Exit the tray and re-run to load new code.
-4. Verifies the first configured Listener (default `127.0.0.1:8118`) answers
-   within ~10 s; on failure it prints the log path
-   (`%LOCALAPPDATA%\socks-http-bridge\bridge.log`).
-
-The git checkout and the hosted app dir coexist; the Startup shortcut pins
-whichever was installed last.
+The tray then starts at logon. After moving the Bridge folder, point the
+shortcut at the new exe location. To stop autostarting, delete the shortcut.
 
 ### Configure clients
 
@@ -126,12 +119,12 @@ Verify the exit IP is the VPN's:
 curl -x http://127.0.0.1:8118 https://api.ipify.org
 ```
 
-#### WSL clients (portable Go edition)
+#### WSL clients
 
 In WSL 2 mirrored mode, use the Windows loopback Listener above; no extra
 Listener is needed. In NAT mode, run `ip -4 route show default` inside WSL
 and note the Windows host address after `via` (not the Linux guest address).
-Exit the portable tray before editing `config.json` next to the executable.
+Exit the tray before editing `config.json` next to the executable.
 Keep the Windows loopback Listener and add the Windows-side WSL address:
 
 ```json
@@ -147,24 +140,56 @@ at `http://<WINDOWS-WSL-IP>:8118`. Bind only the intended interface, not
 `0.0.0.0`: this Listener has no client authentication. The Bridge does not
 discover WSL addresses or change firewall settings.
 
+### Migrating from the Python edition
+
+The Python edition (source install plus the hosted PowerShell one-liner) is
+retired — the portable Go Bridge is the only edition (ADR-0006). Existing
+installs migrate manually, once:
+
+1. Exit the Python tray (tray menu → Exit).
+2. Install the Go Bridge as above: verify the ZIP, extract it into a
+   writable folder.
+3. Copy your Listeners and Upstream — including any WSL Listener — from
+   `%LOCALAPPDATA%\socks-http-bridge\config.json` into `config.json` next to
+   `bridge-tray.exe`. Keep only the `listeners` and `upstream` fields
+   (`config.example.json` in the ZIP shows the shape); the Python-only
+   fields do not apply.
+4. Create the Startup shortcut (see Autostart above).
+5. Delete the old app directory `%LOCALAPPDATA%\socks-http-bridge\app` and
+   the old `SocksHttpBridge.lnk` Startup shortcut. Delete the whole
+   `%LOCALAPPDATA%\socks-http-bridge` directory too once the new Bridge is
+   verified and you no longer need the old Config and log.
+
+WSL clients keep their `HTTP_PROXY` target as long as the WSL Listener
+address is carried into the new Config.
+
 ### Uninstall
 
-Manual (an uninstall flag is deferred):
-
 1. Tray menu → Exit.
-2. Remove the Startup shortcut: Settings → uncheck Autostart, or delete
-   `SocksHttpBridge.lnk` from the Startup folder (Win+R → `shell:startup`).
-3. Delete the app dir `%LOCALAPPDATA%\socks-http-bridge\app`. Config and log
-   live one level up (`%LOCALAPPDATA%\socks-http-bridge`) and are shared with
-   any coexisting from-source install — delete that directory too only if
-   you want the Bridge fully gone.
+2. Delete the Startup shortcut from the Startup folder (Win+R →
+   `shell:startup`), if you created one.
+3. Delete the Bridge folder. `config.json` and `bridge.log` live inside it,
+   so everything goes with the folder.
+
+### From source (contributors)
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): uv for the Python build tooling, Go
+for the application. Build the tray from `go/` with
+`go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray`, or
+build the release-candidate ZIP with
+`uv run python go/scripts/build_portable.py --out-dir <dir> --revision HEAD`.
 
 ## Layout
 
-- `src/socks_http_bridge/` — the application: tunneling core, tray, UI.
-- `scripts/install.py` — idempotent installer and hosted update core.
-- `scripts/install.ps1` — hosted one-liner bootstrapper (install/update).
-- `tests/` — hermetic test suite (ephemeral ports, no live Bridge or Upstream).
+- `go/` — the Bridge: one Go module, `cmd/bridge-tray` + `internal/`.
+- `go/portable/` — distribution files shipped in the ZIP (`README.txt`,
+  `config.example.json`).
+- `go/scripts/build_portable.py` — portable ZIP builder; the version comes
+  from `pyproject.toml`.
+- `go/testdata/` — fixtures for the isolated-ZIP CI driver.
+- `go/tests/` — hermetic Python tooling tests (builder, CI driver, icons).
+- `scripts/make_icons.py` — tray icon generator for the Go assets.
+- `pyproject.toml` — dev-only tooling manifest; the single version source.
 - `docs/adr/` — architecture decision records.
 - `GLOSSARY.md` — domain language.
 - `CONTRIBUTING.md` — how to contribute.
@@ -177,4 +202,5 @@ MIT — see [LICENSE](LICENSE).
 ## Status
 
 In active development. See [GitHub Releases](https://github.com/krasotinpa/socks-http-bridge/releases)
-for released versions and source artifacts (sdist + wheel).
+for released versions: the portable ZIP and its SHA-256 sidecar. Historical
+releases keep their original artifacts.
