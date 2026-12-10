@@ -1,3 +1,7 @@
+> **Superseded by [ADR-0006](0006-go-only-edition.md):** the portable Go
+> edition becomes the only edition (spec #89). The original text and rationale
+> are preserved below.
+
 # Distribution: git install and GitHub Release artifacts, no PyPI, no exe
 
 The Bridge is a Windows-only, pure-Python tray application installed per user

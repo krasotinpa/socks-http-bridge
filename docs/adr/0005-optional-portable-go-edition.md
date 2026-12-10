@@ -1,3 +1,7 @@
+> **Amended by [ADR-0006](0006-go-only-edition.md):** the Go edition becomes
+> the only edition (spec #89). The portable semantics below stand; the
+> "optional" framing and the Python-coexistence clauses are historical.
+
 # Optional portable Go edition for Windows x64
 
 ADR-0002 (pure Python, no exe) and ADR-0003 (source-only distribution) remain
