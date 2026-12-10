@@ -166,13 +166,14 @@ def test_public_evidence_selection_excludes_zip_exe_config_log():
 def test_stage_public_evidence_writes_only_allowlisted_files(tmp_path):
     ev = tmp_path / "evidence"
     ev.mkdir()
-    (ev / "tunnel.txt").write_text("PASS: tunnel ok\n", encoding="utf-8")
+    (ev / "tunnel.txt").write_text(
+        "PASS: scenario tunnel complete\n", encoding="utf-8")
     (ev / "settings.txt").write_text("FAIL: settings broke\n", encoding="utf-8")
     # guard.txt absent -> MISSING; the report must still be produced.
     out = tmp_path / "public"
     digest = "a" * 64
-    selected = drv.stage_public_evidence(
-        out, "rev123", "cand.zip", digest, "b" * 64, ev)
+    selected, overall = drv.stage_public_evidence(
+        out, "rev123", "cand.zip", digest, "b" * 64, ev, "success")
     assert selected == ["candidate-sha256.txt", "test-report.txt"]
     # Only the two allowlisted files exist - no ZIP/EXE/Config/log leaked.
     assert sorted(p.name for p in out.iterdir()) == [
@@ -186,3 +187,216 @@ def test_stage_public_evidence_writes_only_allowlisted_files(tmp_path):
     assert "settings: FAIL" in report
     assert "guard: MISSING" in report
     assert "overall: FAIL" in report
+    assert overall == "FAIL"
+
+
+# --- Fail-closed public report (review blocker B1) ---
+
+def _evidence(tmp_path: Path, **files: str) -> Path:
+    """An evidence directory with the given '<scenario> = text' files."""
+    ev = tmp_path / "evidence"
+    ev.mkdir(exist_ok=True)
+    for scenario, text in files.items():
+        (ev / f"{scenario}.txt").write_text(text, encoding="utf-8")
+    return ev
+
+
+def _all_complete(tmp_path: Path) -> Path:
+    return _evidence(tmp_path, **{
+        s: f"PASS: scenario {s} complete\n"
+        for s in ("tunnel", "settings", "guard")})
+
+
+def test_scenario_outcome_needs_the_exact_completion_line():
+    # A log that stops after its PASS notes is truncated, not a pass - the
+    # old rule (no "FAIL:" -> PASS) called exactly that a pass.
+    truncated = "PASS: partial bind: one serving\n"
+    assert drv.scenario_outcome("tunnel", truncated) == "INCOMPLETE"
+    assert drv.scenario_outcome(
+        "tunnel", truncated + "PASS: scenario tunnel complete\n") == "PASS"
+
+
+def test_scenario_outcome_needs_its_own_completion_line():
+    assert drv.scenario_outcome(
+        "settings", "PASS: scenario tunnel complete\n") == "INCOMPLETE"
+
+
+def test_scenario_outcome_missing_and_failed():
+    assert drv.scenario_outcome("guard", None) == "MISSING"
+    assert drv.scenario_outcome("guard", "") == "INCOMPLETE"
+    assert drv.scenario_outcome(
+        "settings",
+        "PASS: x\nFAIL: Apply broke\nPASS: scenario settings complete\n"
+    ) == "FAIL"
+
+
+def test_scenario_outcome_skip_is_never_pass():
+    # The guard dialog is not always observable on a hosted runner; a SKIP
+    # line must not be reported as PASS.
+    text = ("PASS: incumbent untouched\n"
+            "SKIP: duplicate MessageBox not observable on this runner\n"
+            "PASS: scenario guard complete\n")
+    assert drv.scenario_outcome("guard", text) == "SKIP"
+
+
+def test_evidence_skip_line_is_explicit(tmp_path):
+    ev = drv.Evidence(str(tmp_path / "g.txt"))
+    ev.skip("dialog not observable")
+    assert (tmp_path / "g.txt").read_text(encoding="ascii") == (
+        "SKIP: dialog not observable\n")
+
+
+def test_overall_pass_needs_every_scenario_and_a_successful_job(tmp_path):
+    ev = _all_complete(tmp_path)
+    out = tmp_path / "public"
+    _, overall = drv.stage_public_evidence(
+        out, "rev", "cand.zip", "a" * 64, "b" * 64, ev, "success")
+    assert overall == "PASS"
+    report = (out / "test-report.txt").read_text(encoding="ascii")
+    assert "overall: PASS" in report
+    assert "coverage: 3/3 scenarios fully passed (skipped 0, failed 0, " \
+           "incomplete 0, missing 0)" in report
+
+
+def test_overall_fails_when_an_earlier_job_step_failed(tmp_path):
+    # All three driver scenarios can pass while a checksum/launch/move/
+    # update/contention step failed the job: the gate must not read PASS.
+    ev = _all_complete(tmp_path)
+    out = tmp_path / "public"
+    _, overall = drv.stage_public_evidence(
+        out, "rev", "cand.zip", "a" * 64, "b" * 64, ev, "failure")
+    assert overall.startswith("FAIL")
+    report = (out / "test-report.txt").read_text(encoding="ascii")
+    assert "windows job status: failure" in report
+    assert "overall: PASS" not in report
+
+
+def test_overall_is_unverified_without_a_job_status(tmp_path):
+    ev = _all_complete(tmp_path)
+    _, overall = drv.stage_public_evidence(
+        tmp_path / "public", "rev", "cand.zip", "a" * 64, "b" * 64, ev, None)
+    assert overall.startswith("UNVERIFIED")
+
+
+def test_overall_is_incomplete_when_a_scenario_skipped(tmp_path):
+    ev = _evidence(tmp_path,
+                   tunnel="PASS: scenario tunnel complete\n",
+                   settings="PASS: scenario settings complete\n",
+                   guard="SKIP: dialog not observable\n"
+                         "PASS: scenario guard complete\n")
+    out = tmp_path / "public"
+    _, overall = drv.stage_public_evidence(
+        out, "rev", "cand.zip", "a" * 64, "b" * 64, ev, "success")
+    assert overall.startswith("INCOMPLETE")
+    report = (out / "test-report.txt").read_text(encoding="ascii")
+    assert "guard: SKIP" in report
+    assert "skipped 1" in report
+    assert "overall: PASS" not in report
+
+
+def test_stage_publishes_the_report_only_without_a_verified_digest(tmp_path):
+    # Early failure (no candidate built or verified): a report-only artifact.
+    ev = _evidence(tmp_path, tunnel="FAIL: no candidate\n")
+    out = tmp_path / "public"
+    selected, overall = drv.stage_public_evidence(
+        out, None, None, None, None, ev, "failure")
+    assert selected == ["test-report.txt"]
+    assert sorted(p.name for p in out.iterdir()) == ["test-report.txt"]
+    report = (out / "test-report.txt").read_text(encoding="ascii")
+    assert "revision: UNAVAILABLE" in report
+    assert "candidate zip sha256: UNAVAILABLE" in report
+    assert "overall: PASS" not in report
+    assert overall != "PASS"
+
+
+def test_stage_never_publishes_a_non_sha256_digest(tmp_path):
+    # An unmatched/partial digest must not look verified.
+    ev = _all_complete(tmp_path)
+    for bad in ("", "not-a-digest", "a" * 40, "a" * 64 + "\nmore"):
+        out = tmp_path / "public"
+        selected, _ = drv.stage_public_evidence(
+            out, "rev", "cand.zip", bad, "b" * 64, ev, "success")
+        assert selected == ["test-report.txt"], bad
+        assert not (out / "candidate-sha256.txt").exists()
+
+
+def test_stage_clears_a_stale_digest_from_an_earlier_run(tmp_path):
+    ev = _all_complete(tmp_path)
+    out = tmp_path / "public"
+    out.mkdir()
+    (out / "candidate-sha256.txt").write_text(f"{'f' * 64}  old.zip\n",
+                                              encoding="ascii")
+    (out / "BUILD-INFO.txt").write_text("revision: old\n", encoding="ascii")
+    drv.stage_public_evidence(out, "rev", "cand.zip", None, None, ev, "success")
+    # A previous run's digest (and any stray raw evidence) must not survive
+    # into the uploaded artifact.
+    assert sorted(p.name for p in out.iterdir()) == ["test-report.txt"]
+
+
+def test_verify_cli_writes_the_digest_only_after_a_match(tmp_path):
+    zip_path, sidecar, digest = _candidate(tmp_path)
+    got = tmp_path / "verified-sha256.txt"
+    assert drv.main(["verify", f"--zip={zip_path}", f"--sidecar={sidecar}",
+                     f"--digest-out={got}"]) == 0
+    assert got.read_text(encoding="ascii") == f"{digest}\n"
+    # Unmatched archive: no digest file may appear for the failed gate.
+    data = bytearray(zip_path.read_bytes())
+    data[-1] ^= 0xFF
+    zip_path.write_bytes(bytes(data))
+    gone = tmp_path / "again.txt"
+    assert drv.main(["verify", f"--zip={zip_path}", f"--sidecar={sidecar}",
+                     f"--digest-out={gone}"]) == 1
+    assert not gone.exists()
+
+
+def test_public_cli_fails_closed_unless_the_report_is_pass(tmp_path):
+    ev = _all_complete(tmp_path)
+    out = tmp_path / "public"
+    digest = "a" * 64
+    base = [f"--out={out}", f"--evidence-dir={ev}", "--revision=rev",
+            "--zip-name=cand.zip", f"--zip-sha256={digest}",
+            f"--exe-sha256={'b' * 64}"]
+    assert drv.main(["public", *base, "--job-status=success"]) == 0
+    assert drv.main(["public", *base, "--job-status=failure"]) == 1
+    assert "overall: PASS" not in (out / "test-report.txt").read_text(
+        encoding="ascii")
+
+
+def test_public_files_are_lf_only(tmp_path):
+    # candidate-sha256.txt must stay sha256sum format even on Windows
+    # (write_text would otherwise emit CRLF and break sha256sum -c).
+    ev = _all_complete(tmp_path)
+    out = tmp_path / "public"
+    drv.stage_public_evidence(out, "rev", "cand.zip", "a" * 64, "b" * 64, ev,
+                              "success")
+    for name in ("candidate-sha256.txt", "test-report.txt"):
+        assert b"\r" not in (out / name).read_bytes(), name
+
+
+# --- Hosted-only guard for the packaged scenarios (review blocker B2) ---
+
+def test_packaged_scenario_refuses_outside_ci(tmp_path, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("BRIDGE_MUTEX_NAME", raising=False)
+    evidence = tmp_path / "tunnel.txt"
+    rc = drv.main(["tunnel", f"--dir={tmp_path}", f"--exe-sha256={'a' * 64}",
+                   f"--evidence={evidence}"])
+    assert rc == 2
+    # Refusing must not leave an evidence file a report could read as PASS.
+    assert not evidence.exists()
+
+
+def test_packaged_scenario_needs_the_private_mutex_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("BRIDGE_MUTEX_NAME", raising=False)
+    evidence = tmp_path / "guard.txt"
+    rc = drv.main(["guard", f"--dir-a={tmp_path}", f"--dir-b={tmp_path}",
+                   f"--exe-sha256={'a' * 64}", f"--evidence={evidence}"])
+    assert rc == 2
+    assert not evidence.exists()
+
+
+def test_require_hosted_returns_the_private_mutex_name(monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("BRIDGE_MUTEX_NAME", "Local\\SocksHttpBridge-CI-1-1")
+    assert drv.require_hosted() == "Local\\SocksHttpBridge-CI-1-1"

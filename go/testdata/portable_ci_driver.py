@@ -2,9 +2,12 @@
 
 Hosted-CI only: launches the extracted candidate EXE and drives its real
 tray menu and Settings dialog through Win32 messages - the product has no
-headless CLI and none is added. Local checks are limited to the pure
-helpers (go/tests/test_portable_ci_driver.py), import and lint; the
-scenarios never run on a developer desktop.
+headless CLI and none is added. The tunnel/settings/guard scenarios refuse to
+start unless CI=true and a private BRIDGE_MUTEX_NAME is set (require_hosted):
+without them the launches would compete with a live tray on a developer
+desktop for the default mutex. verify/public touch no process and stay usable
+locally, and the report they stage never claims PASS without a verified
+digest, every scenario's explicit completion line and a successful job.
 
 Subcommands: tunnel, settings, guard (hosted-only), plus verify (checksum
 gate) and public (stage the allowlisted SHA-256 + report for upload). Each
@@ -19,7 +22,9 @@ import argparse
 import ctypes
 import hashlib
 import json
+import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -345,39 +350,99 @@ def verify_zip(zip_path: Path, sidecar_path: Path) -> str:
 # digest. This allowlist is the guard: nothing else is staged for upload.
 PUBLIC_EVIDENCE_ALLOWLIST = ("candidate-sha256.txt", "test-report.txt")
 
+SCENARIOS = ("tunnel", "settings", "guard")
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
 
 def select_public_evidence(names: Iterable[str]) -> list[str]:
     """Return only the allowlisted public evidence filenames (digest+report)."""
     return sorted({Path(n).name for n in names} & set(PUBLIC_EVIDENCE_ALLOWLIST))
 
 
-def stage_public_evidence(out_dir: Path, revision: str, zip_name: str,
-                          zip_sha256: str, exe_sha256: str,
-                          evidence_dir: Path) -> list[str]:
-    """Write ONLY the allowlisted public files: the digest and the report.
+def completion_note(scenario: str) -> str:
+    """The exact note a scenario writes last; PASS requires it verbatim."""
+    return f"scenario {scenario} complete"
 
-    The report records the revision, both digests and each scenario outcome so
-    #79 can verify a privately transferred archive against the report digest
-    before release. No ZIP/EXE/Config/log bytes are ever written here.
+
+def scenario_outcome(scenario: str, text: str | None) -> str:
+    """One scenario's outcome: PASS, SKIP, FAIL, INCOMPLETE or MISSING.
+
+    PASS needs the exact completion line this scenario writes last, so a
+    truncated or aborted log (PASS notes, no completion) cannot pass - the
+    older rule (no "FAIL:" -> PASS) called that a pass. A FAIL line wins over
+    completion. SKIP marks a check the runner could not observe (the guard
+    MessageBox) and is never PASS. Absent evidence is MISSING.
     """
-    outcomes = {}
-    for scenario in ("tunnel", "settings", "guard"):
-        f = Path(evidence_dir) / f"{scenario}.txt"
-        if not f.exists():
-            outcomes[scenario] = "MISSING (scenario did not complete)"
-        else:
-            text = f.read_text(encoding="utf-8", errors="replace")
-            outcomes[scenario] = "FAIL" if "FAIL:" in text else "PASS"
-    overall = "PASS" if all(v == "PASS" for v in outcomes.values()) else "FAIL"
-    report = "\n".join([
+    if text is None:
+        return "MISSING"
+    lines = text.splitlines()
+    if any(line.startswith("FAIL:") for line in lines):
+        return "FAIL"
+    if f"PASS: {completion_note(scenario)}" not in lines:
+        return "INCOMPLETE"
+    if any(line.startswith("SKIP:") for line in lines):
+        return "SKIP"
+    return "PASS"
+
+
+def overall_status(outcomes: dict[str, str], job_status: str | None) -> str:
+    """The honest verdict for the whole Windows gate, not just the scenarios.
+
+    The three driver scenarios are only part of the job: a failed checksum,
+    launch, folder-move, update or contention step fails the job while the
+    scenarios may still pass, so the job status is part of the verdict. A
+    skipped check, an unreadable job status or any missing/incomplete log is
+    never reported as PASS.
+    """
+    values = set(outcomes.values())
+    if values & {"FAIL", "MISSING", "INCOMPLETE"}:
+        return "FAIL"
+    if not job_status:
+        return "UNVERIFIED (no Windows job status supplied)"
+    if job_status != "success":
+        return f"FAIL (Windows job status: {job_status})"
+    if "SKIP" in values:
+        return "INCOMPLETE (a scenario skipped an unobservable check)"
+    return "PASS"
+
+
+def _as_digest(value: str | None, missing: str) -> str:
+    """The digest when it is a real SHA-256, else an explicit unavailability.
+
+    An absent, truncated or non-hex value must never be printed as if it were
+    a verified digest (an early failure or an unmatched sidecar).
+    """
+    if value and _SHA256_RE.fullmatch(value.strip().lower()):
+        return value.strip().lower()
+    return f"UNAVAILABLE ({missing})"
+
+
+def build_report(outcomes: dict[str, str], revision: str | None,
+                 zip_name: str | None, zip_sha256: str | None,
+                 exe_sha256: str | None,
+                 job_status: str | None) -> tuple[str, str]:
+    """The public report text plus the overall verdict it states."""
+    overall = overall_status(outcomes, job_status)
+    counts = {state: sum(1 for v in outcomes.values() if v == state)
+              for state in ("PASS", "SKIP", "FAIL", "INCOMPLETE", "MISSING")}
+    zip_digest = _as_digest(
+        zip_sha256, "checksum gate did not verify a candidate")
+    lines = [
         "Socks HTTP Bridge portable candidate - public test report (#78)",
-        f"revision: {revision}",
-        f"candidate zip: {zip_name}",
-        f"candidate zip sha256: {zip_sha256}",
-        f"extracted exe sha256: {exe_sha256}",
+        f"revision: {revision or 'UNAVAILABLE (no revision supplied)'}",
+        f"candidate zip: {zip_name or 'UNAVAILABLE (no candidate built)'}",
+        f"candidate zip sha256: {zip_digest}",
+        "extracted exe sha256: "
+        + _as_digest(exe_sha256, "candidate EXE not identified"),
+        f"windows job status: {job_status or 'UNKNOWN (not supplied)'}",
         "",
-        "scenario outcomes:",
-        *[f"  {k}: {v}" for k, v in outcomes.items()],
+        "driver scenarios (packaged EXE):",
+        *[f"  {name}: {state}" for name, state in outcomes.items()],
+        "",
+        (f"coverage: {counts['PASS']}/{len(outcomes)} scenarios fully passed "
+         f"(skipped {counts['SKIP']}, failed {counts['FAIL']}, "
+         f"incomplete {counts['INCOMPLETE']}, missing {counts['MISSING']})"),
         f"overall: {overall}",
         "",
         "The exact candidate bytes are NOT published here. A trusted acceptance",
@@ -385,19 +450,56 @@ def stage_public_evidence(out_dir: Path, revision: str, zip_name: str,
         "runner exits; #79 verifies that archive against the candidate zip",
         "sha256 above before release. Never substitute a different-digest",
         "archive or publish the candidate in CI.",
-    ]) + "\n"
-    artifacts = {
-        "candidate-sha256.txt": f"{zip_sha256}  {zip_name}\n",
-        "test-report.txt": report,
-    }
+    ]
+    return "\n".join(lines) + "\n", overall
+
+
+def stage_public_evidence(out_dir: Path, revision: str | None,
+                          zip_name: str | None, zip_sha256: str | None,
+                          exe_sha256: str | None, evidence_dir: Path,
+                          job_status: str | None = None,
+                          ) -> tuple[list[str], str]:
+    """Write ONLY the allowlisted public files; return them and the verdict.
+
+    The report is always produced and always states each scenario's real
+    outcome and the Windows job status. The digest sidecar is written only for
+    a real SHA-256, so an early pipeline failure (nothing built or verified)
+    yields a report-only artifact instead of a plausible-looking digest. Any
+    other file in out_dir is removed first: a stale digest from an earlier run
+    must never ride along into the upload.
+    """
+    outcomes = {}
+    for scenario in SCENARIOS:
+        path = Path(evidence_dir or ".") / f"{scenario}.txt"
+        text = (path.read_text(encoding="utf-8", errors="replace")
+                if path.is_file() else None)
+        outcomes[scenario] = scenario_outcome(scenario, text)
+    report, overall = build_report(outcomes, revision, zip_name, zip_sha256,
+                                   exe_sha256, job_status)
+    label = (zip_name or "").strip()
+    digest = _as_digest(zip_sha256, "checksum gate did not verify a candidate")
+    artifacts = {"test-report.txt": report}
+    if label and not digest.startswith("UNAVAILABLE"):
+        artifacts["candidate-sha256.txt"] = f"{digest}  {label}\n"
     selected = select_public_evidence(artifacts)
-    if set(selected) != set(PUBLIC_EVIDENCE_ALLOWLIST):
+    if "test-report.txt" not in selected or not (
+            set(selected) <= set(PUBLIC_EVIDENCE_ALLOWLIST)):
         raise AssertionError("public evidence allowlist violated")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    for entry in out.iterdir():
+        if entry.name in selected:
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
     for name in selected:
-        (out / name).write_text(artifacts[name], encoding="ascii")
-    return selected
+        # LF regardless of platform: candidate-sha256.txt is sha256sum format
+        # and the report is diffable across runs.
+        (out / name).write_text(artifacts[name], encoding="ascii",
+                                newline="\n")
+    return selected, overall
 
 
 class Evidence:
@@ -419,8 +521,12 @@ class Evidence:
     def fail(self, msg: str) -> None:
         self._write(f"FAIL: {msg}")
 
+    def skip(self, msg: str) -> None:
+        # A check this runner could not observe: reported, never as PASS.
+        self._write(f"SKIP: {msg}")
 
-# --- Scenarios (hosted CI only; never launched locally) ---
+
+# --- Scenarios (refuse to start unless require_hosted() passes) ---
 
 def scenario_tunnel(args, ev: Evidence) -> None:
     d = Path(args.dir)
@@ -683,11 +789,15 @@ def scenario_guard(args, ev: Evidence) -> None:
                 elif b.poll() is None:
                     b.kill()
                     b.wait()
-                    ev.note("MessageBox not observable on this runner; "
-                            "duplicate killed (text pinned by hermetic tests)")
+                    ev.skip("duplicate guard: the MessageBox was not "
+                            "observable on this runner, so the duplicate was "
+                            "killed and the blocking exit unverified "
+                            "(message text pinned by hermetic tests)")
                 else:
                     assert b.returncode == 1, b.returncode
-                    ev.note("duplicate Go instance exited 1 (no observable box)")
+                    ev.skip("duplicate guard: the duplicate exited 1 but its "
+                            "MessageBox was not observable on this runner "
+                            "(message text pinned by hermetic tests)")
             finally:
                 if b.poll() is None:
                     b.kill()
@@ -723,6 +833,28 @@ def scenario_guard(args, ev: Evidence) -> None:
                 a.wait()
 
 
+def require_hosted() -> str:
+    """The private mutex name, or refuse to drive a real tray here.
+
+    The scenarios launch the extracted EXE, bind loopback Listeners and write
+    portable state. Without a hosted runner and its own BRIDGE_MUTEX_NAME the
+    launches contend for the default Local\\SocksHttpBridgeTray guard with
+    whatever live tray the machine already runs. verify/public start no
+    process and are exempt.
+    """
+    if os.environ.get("CI", "").strip().lower() != "true":
+        raise RuntimeError(
+            "packaged scenarios run only on a hosted CI runner (CI=true); "
+            "verify and public are the local-safe subcommands")
+    name = os.environ.get("BRIDGE_MUTEX_NAME", "").strip()
+    if not name:
+        raise RuntimeError(
+            "packaged scenarios need BRIDGE_MUTEX_NAME (the job sets a per-run "
+            "private name) so the candidate never contends for the default "
+            "tray guard")
+    return name
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Packaged-exe CI driver (#78).")
     sub = ap.add_subparsers(dest="scenario", required=True)
@@ -739,13 +871,19 @@ def main(argv=None) -> int:
     v = sub.add_parser("verify")
     v.add_argument("--zip", required=True)
     v.add_argument("--sidecar", required=True)
+    # Written only after the sidecar matches, so a published digest is always
+    # one the gate verified.
+    v.add_argument("--digest-out")
     p = sub.add_parser("public")
     p.add_argument("--out", required=True)
     p.add_argument("--evidence-dir", required=True)
-    p.add_argument("--revision", required=True)
-    p.add_argument("--zip-name", required=True)
-    p.add_argument("--zip-sha256", required=True)
-    p.add_argument("--exe-sha256", required=True)
+    p.add_argument("--revision", default=None)
+    p.add_argument("--zip-name", default=None)
+    p.add_argument("--zip-sha256", default=None)
+    p.add_argument("--exe-sha256", default=None)
+    # The whole Windows job, not just the three scenarios: a failed checksum,
+    # launch, move, update or contention step must reach the report.
+    p.add_argument("--job-status", default=None)
     args = ap.parse_args(argv)
     if args.scenario == "verify":
         try:
@@ -753,21 +891,30 @@ def main(argv=None) -> int:
         except ChecksumError as exc:
             print(f"FAIL: {exc}", flush=True)
             return 1
+        if args.digest_out:
+            Path(args.digest_out).write_text(digest + "\n", encoding="ascii",
+                                             newline="\n")
         print(f"PASS: candidate checksum verified sha256={digest}", flush=True)
         return 0
     if args.scenario == "public":
-        selected = stage_public_evidence(
+        selected, overall = stage_public_evidence(
             Path(args.out), args.revision, args.zip_name, args.zip_sha256,
-            args.exe_sha256, Path(args.evidence_dir))
+            args.exe_sha256, Path(args.evidence_dir), args.job_status)
         print("public evidence staged (allowlist): " + ", ".join(selected),
               flush=True)
-        return 0
+        print(f"overall: {overall}", flush=True)
+        return 0 if overall == "PASS" else 1
+    try:
+        require_hosted()
+    except RuntimeError as exc:
+        print(f"FAIL: {exc}", flush=True)
+        return 2
     ev = Evidence(args.evidence)
     fn = {"tunnel": scenario_tunnel, "settings": scenario_settings,
           "guard": scenario_guard}[args.scenario]
     try:
         fn(args, ev)
-        ev.note(f"scenario {args.scenario} complete")
+        ev.note(completion_note(args.scenario))
         return 0
     except Exception as exc:
         ev.fail(f"scenario {args.scenario} failed: {exc}")

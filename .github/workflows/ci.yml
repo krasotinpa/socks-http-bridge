@@ -185,6 +185,11 @@ jobs:
   # Hosted driver scenarios add real CONNECT/HTTP, partial bind/retry,
   # Stop/Start, observable Settings/Apply and the isolated duplicate guard.
   # Visual-only acceptance is deferred to the manual #79 gate.
+  # The public report is fail closed: a scenario counts as PASS only with its
+  # explicit completion line (a truncated log is INCOMPLETE, an unobservable
+  # dialog is SKIP), and the overall verdict also requires this job's own
+  # status, so a failed checksum/launch/move/update/contention step can never
+  # leave a PASS report behind.
   go-checks:
     name: go checks (windows)
     runs-on: windows-latest
@@ -244,27 +249,36 @@ jobs:
           $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
           $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
           $zip = Get-ChildItem $env:CI_CANDIDATE_DIR -Filter '*.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'the candidate build produced no ZIP' }
           $sidecar = "$($zip.FullName).sha256"
-          & $py $driver verify --zip $zip.FullName --sidecar $sidecar
+          # The digest published later is the one this gate verified: the
+          # driver writes it only after the sidecar matches and exits 1 (writing
+          # nothing) on a mismatch. One --opt=value token per argument so an
+          # empty value still reaches PS 5.1's child process.
+          $verifiedFile = Join-Path $env:CI_CANDIDATE_DIR 'verified-sha256.txt'
+          & $py $driver verify "--zip=$($zip.FullName)" "--sidecar=$sidecar" "--digest-out=$verifiedFile"
           if ($LASTEXITCODE -ne 0) { throw 'candidate checksum verification failed' }
+          if (-not (Test-Path $verifiedFile)) { throw 'the checksum gate wrote no verified digest' }
           $negDir = Join-Path $env:CI_CANDIDATE_DIR 'negative'
           New-Item -ItemType Directory -Force -Path $negDir | Out-Null
           $corrupt = Join-Path $negDir $zip.Name
           $bytes = [IO.File]::ReadAllBytes($zip.FullName)
           $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 0xFF
           [IO.File]::WriteAllBytes($corrupt, $bytes)
-          & $py $driver verify --zip $corrupt --sidecar $sidecar
+          & $py $driver verify "--zip=$corrupt" "--sidecar=$sidecar"
           if ($LASTEXITCODE -eq 0) { throw 'corrupted archive was NOT rejected' }
           Write-Host 'negative check: corrupted archive rejected (digest mismatch)'
           $badSidecar = Join-Path $env:CI_CANDIDATE_DIR 'mismatched.sha256'
           Set-Content -Path $badSidecar -Value ("{0}  {1}" -f ('f' * 64), $zip.Name) -Encoding ascii
-          & $py $driver verify --zip $zip.FullName --sidecar $badSidecar
+          & $py $driver verify "--zip=$($zip.FullName)" "--sidecar=$badSidecar"
           if ($LASTEXITCODE -eq 0) { throw 'mismatched sidecar was NOT rejected' }
           Write-Host 'negative check: mismatched sidecar rejected'
           Remove-Item $badSidecar
           Remove-Item $negDir -Recurse -Force
+          $verified = (Get-Content $verifiedFile -Raw).Trim()
+          if ($verified -notmatch '^[0-9a-f]{64}$') { throw "the checksum gate produced no usable digest ('$verified')" }
           "CI_ZIP=$($zip.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
-          "CI_ZIP_SHA256=$((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "CI_ZIP_SHA256=$verified" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
 
       # Extract the verified candidate and pin the EXE identity every later
       # launch re-checks. The candidate revision must equal the checkout.
@@ -404,7 +418,13 @@ jobs:
             throw "moved Config lost its values: $($json | ConvertTo-Json -Compress)"
           }
           if ((Get-Content $log -Raw) -notmatch "listeners=\[127\.0\.0\.1:$env:CI_LISTENER_PORT\]") { throw 'pre-move log content did not move with the folder' }
-          Stop-Process -Id $p.Id -Force
+          # The update step below expands the candidate over this folder and
+          # snapshots its config.json/bridge.log: wait (bounded) for the EXE to
+          # exit first, otherwise the archive would be extracted under a live
+          # bridge-tray that keeps writing to the log it just snapshotted.
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          $null = $p.WaitForExit(30000)
+          if (-not $p.HasExited) { throw 'folder-move tray did not exit within 30 s' }
           Write-Host 'folder-move smoke passed'
 
       # AC1 (#78): data-preserving update. Extracting the candidate over a
@@ -461,7 +481,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'bridge-tunnel'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item $env:CI_EXE (Join-Path $dir 'bridge-tray.exe')
-          & $py $driver tunnel --dir $dir --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'tunnel.txt')
+          & $py $driver tunnel "--dir=$dir" "--exe-sha256=$($env:CI_EXE_SHA256)" "--evidence=$(Join-Path $env:CI_EVIDENCE_DIR 'tunnel.txt')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Packaged Settings/Apply scenario (observable outcomes, no-op, restart confirm)
@@ -474,7 +494,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'bridge-settings'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item $env:CI_EXE (Join-Path $dir 'bridge-tray.exe')
-          & $py $driver settings --dir $dir --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'settings.txt')
+          & $py $driver settings "--dir=$dir" "--exe-sha256=$($env:CI_EXE_SHA256)" "--evidence=$(Join-Path $env:CI_EVIDENCE_DIR 'settings.txt')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Packaged duplicate-guard scenario (isolated processes)
@@ -489,7 +509,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dirA, $dirB | Out-Null
           Copy-Item $env:CI_EXE (Join-Path $dirA 'bridge-tray.exe')
           Copy-Item $env:CI_EXE (Join-Path $dirB 'bridge-tray.exe')
-          & $py $driver guard --dir-a $dirA --dir-b $dirB --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'guard.txt')
+          & $py $driver guard "--dir-a=$dirA" "--dir-b=$dirB" "--exe-sha256=$($env:CI_EXE_SHA256)" "--evidence=$(Join-Path $env:CI_EVIDENCE_DIR 'guard.txt')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # AC3 (#73), order 1: Python incumbent, Go second. The Go-second
@@ -544,16 +564,18 @@ jobs:
                 Start-Sleep -Milliseconds 250
               }
             }
+            $boxSeen = $false
             if ($hwnd -ne [IntPtr]::Zero) {
               [CI.Win]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
               if (-not $g.WaitForExit(15000)) { Stop-Process -Id $g.Id -Force }
               $g.Refresh()
               if ($g.ExitCode -ne 1) { throw "Go-second exit code $($g.ExitCode), want 1" }
+              $boxSeen = $true
               Write-Host 'Go-second showed the blocking explanation and exited 1'
             } else {
               if (-not $g.HasExited) { Stop-Process -Id $g.Id -Force }
               $g.WaitForExit(10000) | Out-Null
-              Write-Host 'MessageBox not observable on this runner; Go-second killed (message pinned by hermetic tests)'
+              Write-Host 'SKIP: the guard MessageBox was not observable on this runner; Go-second killed (message text pinned by hermetic tests)'
             }
             $py.Refresh()
             if ($py.HasExited) { throw 'Python incumbent died during the Go-second launch' }
@@ -567,10 +589,28 @@ jobs:
             if (Test-Path (Join-Path $goDir 'config.json')) { throw 'Go-second created a Config' }
             if (Test-Path (Join-Path $goDir 'bridge.log')) { throw 'Go-second created a log' }
             if (Get-Process bridge-tray -ErrorAction SilentlyContinue) { throw 'a Go tray is still running' }
-            Write-Host 'cross-edition contention (Python first) passed'
+            if ($boxSeen) {
+              Write-Host 'cross-edition contention (Python first) passed'
+            } else {
+              Write-Host 'cross-edition contention (Python first) passed except the guard MessageBox, which was not observable here (SKIP)'
+            }
           } finally {
-            Stop-Process -Id $py.Id -Force -ErrorAction SilentlyContinue
+            if (-not $py.HasExited) { Stop-Process -Id $py.Id -Force -ErrorAction SilentlyContinue }
             Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+            # Order 2 launches the Go tray under the same private mutex: wait
+            # (bounded) until both processes are gone, otherwise a slow exit
+            # looks to the next step like real cross-edition contention.
+            $deadline = (Get-Date).AddSeconds(30)
+            while ($true) {
+              $py.Refresh()
+              $left = @(Get-Process bridge-tray -ErrorAction SilentlyContinue).Count -gt 0
+              if (-not ($left -or (-not $py.HasExited))) { break }
+              if ((Get-Date) -gt $deadline) {
+                Write-Warning 'order-1 processes were still exiting; order 2 may see spurious contention'
+                break
+              }
+              Start-Sleep -Milliseconds 200
+            }
           }
 
       # AC3 (#73), order 2: Go incumbent, Python second. Python-second is
@@ -633,29 +673,52 @@ jobs:
       # PRIVATE destination before its runner exits; #79 stays blocked until
       # that transfer is configured and verified against the report digest.
       # Never substitute an archive with a different digest or publish it in CI.
+      # Runs on failure too: an honest FAIL report must be publishable, and the
+      # step's own exit code comes from the report's overall verdict.
       - name: Stage public evidence (allowlist - digest and report only)
         if: always()
         shell: powershell
         working-directory: .
+        env:
+          # The three driver scenarios are only part of this job: a failed
+          # checksum/launch/move/update/contention step must reach the report.
+          GATE_JOB_STATUS: ${{ job.status }}
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
           $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
           $public = Join-Path $env:RUNNER_TEMP 'bridge-public'
           $zipName = if ($env:CI_ZIP) { Split-Path $env:CI_ZIP -Leaf } else { '' }
-          & $py $driver public --out $public --evidence-dir $env:CI_EVIDENCE_DIR --revision $env:CI_REVISION --zip-name $zipName --zip-sha256 $env:CI_ZIP_SHA256 --exe-sha256 $env:CI_EXE_SHA256
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # PS 5.1 drops an unset/empty $env value from an argument list
+          # ("--job-status $null" passes nothing), which argparse rejects instead
+          # of reporting "unavailable". One --opt=value token per argument keeps
+          # an empty value an explicit empty string; the driver then writes the
+          # report without a digest and never claims PASS.
+          $out = & $py $driver public "--out=$public" `
+            "--evidence-dir=$($env:CI_EVIDENCE_DIR)" "--revision=$($env:CI_REVISION)" `
+            "--zip-name=$zipName" "--zip-sha256=$($env:CI_ZIP_SHA256)" `
+            "--exe-sha256=$($env:CI_EXE_SHA256)" "--job-status=$($env:GATE_JOB_STATUS)" 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            # The report is already staged and still gets uploaded below, so
+            # the failure is visible in the artifact; this only stops a non-PASS
+            # verdict from leaving the job green.
+            throw 'the public test report is not PASS; read test-report.txt in the artifact'
+          }
 
-      # Explicit allowlist: only these two named files are uploaded. No ZIP,
-      # EXE, BUILD-INFO, raw Config/log, and no broad evidence directory.
+      # Explicit allowlist, enforced in code: stage_public_evidence writes only
+      # candidate-sha256.txt and test-report.txt and deletes anything else in
+      # that folder, so this wildcard cannot publish a ZIP, EXE, BUILD-INFO or
+      # raw Config/log. The digest file is absent when the checksum gate never
+      # verified a candidate, which is why the path is not two fixed names;
+      # if-no-files-found keeps an empty staging a hard failure.
       - name: Upload public evidence (SHA-256 and report only)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: portable-evidence-78
-          path: |
-            ${{ runner.temp }}/bridge-public/candidate-sha256.txt
-            ${{ runner.temp }}/bridge-public/test-report.txt
+          path: ${{ runner.temp }}/bridge-public/*
           retention-days: 7
           if-no-files-found: error
 
