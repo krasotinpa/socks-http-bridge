@@ -28,7 +28,7 @@ type harness struct {
 	done     chan struct{}
 }
 
-func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetch, popup func(string)) *harness {
+func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetch, popup func(string), about func(string), openLog func()) *harness {
 	t.Helper()
 	log, err := applog.Open(filepath.Join(t.TempDir(), "bridge.log"), applog.DefaultMaxBytes, applog.DefaultBackups)
 	if err != nil {
@@ -52,7 +52,7 @@ func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetc
 	}
 	go func(done chan struct{}) {
 		defer close(done)
-		session(cfg, path, func(config.Config, Apply) {}, log, fetch, popup)(ctx, h.ticks, h.commands, show)
+		session(cfg, path, func(config.Config, Apply) {}, log, fetch, popup, about, openLog)(ctx, h.ticks, h.commands, show)
 	}(h.done)
 	t.Cleanup(func() {
 		exit()
@@ -130,7 +130,7 @@ func TestExitIPTestUsesAServingListenerAndDoesNotBlockTheSession(t *testing.T) {
 		return exitip.Result{IP: "203.0.113.9", Country: "FI", City: "Helsinki", Org: "Example VPN AS64500"}, nil
 	})
 	results := make(chan string, 2)
-	h := startSession(t, cfg, path, fetch, func(text string) { results <- text })
+	h := startSession(t, cfg, path, fetch, func(text string) { results <- text }, nil, nil)
 
 	s := h.pending(t, "Degraded") // the first configured Listener cannot bind
 	if len(s.Diagnostics) != 3 || !strings.Contains(s.Diagnostics[0], "failed to bind") || !strings.Contains(s.Diagnostics[1], "serving") {
@@ -182,7 +182,7 @@ func TestExitIPTestWithoutAServingListenerAsksForStart(t *testing.T) {
 		return exitip.Result{IP: "203.0.113.9"}, nil
 	})
 	results := make(chan string, 2)
-	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, func(text string) { results <- text })
+	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, func(text string) { results <- text }, nil, nil)
 
 	h.state(t, "Running")
 	h.click(t, Stop)
@@ -216,7 +216,7 @@ func TestExitIPTestShowsOnePopupForRepeatedClicksWhileStopped(t *testing.T) {
 		popups <- text // visible to the test while this popup is still open
 		<-release
 	}
-	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, popup)
+	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, popup, nil, nil)
 
 	h.state(t, "Running")
 	h.click(t, Stop)

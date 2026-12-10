@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"syscall"
 	"time"
@@ -22,6 +23,8 @@ func main() {
 		Acquire:      singleinstance.Acquire,
 		ShowError:    showError,
 		ShowResult:   showResult,
+		ShowAbout:    showAbout,
+		OpenPath:     openPath,
 		EditSettings: newSettingsEditor(),
 		RunTray:      runTray,
 	}))
@@ -37,6 +40,34 @@ func showError(title, text string) {
 // visible box, the same dependency-free way as showError.
 func showResult(text string) {
 	messageBox(0, "Exit IP Test", text, 0x40) // MB_OK | MB_ICONINFORMATION
+}
+
+// showAbout surfaces the About text in one visible box, the same
+// dependency-free way as showError.
+func showAbout(text string) {
+	messageBox(0, "Socks HTTP Bridge — About", text, 0x40) // MB_OK | MB_ICONINFORMATION
+}
+
+var shell32 = syscall.NewLazyDLL("shell32.dll")
+
+// openPath opens a file in the Windows default app via ShellExecuteW: the
+// exact path goes to the OS, never through a command shell. Codes <= 32 are
+// failures; a missing file returns silently (no modal dialog), so the tray
+// can surface the error itself.
+func openPath(path string) error {
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	ret, _, _ := shell32.NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(p)), 0, 0, 1) // SW_SHOWNORMAL
+	if ret <= 32 {
+		return fmt.Errorf("ShellExecuteW failed with code %d", ret)
+	}
+	return nil
 }
 
 func messageBox(owner uintptr, title, text string, flags uintptr) uintptr {
@@ -60,7 +91,8 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			return
 		case <-ready:
 		}
-		systray.SetTooltip("Socks HTTP Bridge — " + initial.Label())
+		previousTip := trayapp.Tooltip(initial)
+		systray.SetTooltip(previousTip)
 		state := systray.AddMenuItem(initial.Label(), "Bridge State")
 		var rows []*systray.MenuItem
 		addRow := func(line string) {
@@ -78,6 +110,8 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		stop := systray.AddMenuItem("Stop", "Stop the Bridge")
 		settings := systray.AddMenuItem("Settings…", "Edit Listeners and Upstream")
 		exitIPTest := systray.AddMenuItem("Exit IP Test", "Show the public egress IP through the Bridge")
+		openLog := systray.AddMenuItem("Open Log", "Open bridge.log in the default app")
+		about := systray.AddMenuItem("About…", "Version, license and project URL")
 		exit := systray.AddMenuItem("Exit", "Stop the Bridge and exit")
 		commands := make(chan trayapp.Command)
 		go func() {
@@ -85,6 +119,8 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			var send chan<- trayapp.Command
 			var openSettings chan<- trayapp.Command // opening the editor must not overwrite a pending Stop
 			var testRequest chan<- trayapp.Command  // neither must an Exit IP Test click
+			var aboutRequest chan<- trayapp.Command // nor an About click
+			var logRequest chan<- trayapp.Command   // nor an Open Log click
 			var next trayapp.Command
 			for {
 				select {
@@ -106,6 +142,14 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					testRequest = commands
 				case testRequest <- trayapp.ExitIPTest:
 					testRequest = nil
+				case <-about.ClickedCh:
+					aboutRequest = commands
+				case aboutRequest <- trayapp.About:
+					aboutRequest = nil
+				case <-openLog.ClickedCh:
+					logRequest = commands
+				case logRequest <- trayapp.OpenLog:
+					logRequest = nil
 				case send <- next:
 					send = nil
 				}
@@ -115,9 +159,14 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		defer ticks.Stop()
 		var previous trayapp.Status
 		serve(ctx, ticks.C, commands, func(s trayapp.Status) {
+			// Refresh the hover text whenever any endpoint detail changes,
+			// even if the aggregate Bridge State stays the same.
+			if tip := trayapp.Tooltip(s); tip != previousTip {
+				systray.SetTooltip(tip)
+				previousTip = tip
+			}
 			if s.State != previous.State {
 				systray.SetIcon(s.Icon)
-				systray.SetTooltip("Socks HTTP Bridge — " + s.State)
 				state.SetTitle(s.State)
 				if s.State == "Stopped" {
 					stop.Disable()

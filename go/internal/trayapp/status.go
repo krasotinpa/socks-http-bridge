@@ -26,11 +26,21 @@ var degradedIcon []byte
 //go:embed assets/error.ico
 var errorIcon []byte
 
-// Status is one tray update: a short hover label and a menu row per endpoint.
+// Endpoint is one endpoint's single observation, rendered both as a menu
+// diagnostic row and as a hover tooltip line.
+type Endpoint struct {
+	Address string
+	Detail  string
+}
+
+// Status is one tray update: the aggregate state, a menu row per endpoint
+// and the typed endpoint snapshot the hover tooltip renders.
 type Status struct {
 	State       string
 	Icon        []byte
 	Diagnostics []string
+	Listeners   []Endpoint
+	Upstream    Endpoint
 }
 
 // probe checks the Upstream with a short-lived TCP connection. Listener
@@ -46,7 +56,7 @@ func probe(ctx context.Context, cfg config.Config, serving func(string) bool) St
 		} else {
 			detail = "failed to bind"
 		}
-		s.Diagnostics = append(s.Diagnostics, "Listener "+addr+" — "+detail)
+		s.Listeners = append(s.Listeners, Endpoint{addr, detail})
 	}
 	d := net.Dialer{Timeout: 2 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", tcpAddress(cfg.Upstream))
@@ -55,6 +65,7 @@ func probe(ctx context.Context, cfg config.Config, serving func(string) bool) St
 		conn.Close()
 		reach = "reachable"
 	}
+	s.Upstream = Endpoint{cfg.Upstream, reach}
 	switch {
 	case err != nil || bound == 0:
 		s.State, s.Icon = "Error", errorIcon
@@ -63,8 +74,18 @@ func probe(ctx context.Context, cfg config.Config, serving func(string) bool) St
 	default:
 		s.State, s.Icon = "Running", icon
 	}
-	s.Diagnostics = append(s.Diagnostics, "Upstream "+cfg.Upstream+" — "+reach)
+	s.Diagnostics = diagnostics(s.Listeners, s.Upstream)
 	return s
+}
+
+// diagnostics renders the menu rows from the same observation the tooltip
+// uses; the row text is pinned by the status tests.
+func diagnostics(listeners []Endpoint, up Endpoint) []string {
+	rows := make([]string, 0, len(listeners)+1)
+	for _, l := range listeners {
+		rows = append(rows, "Listener "+l.Address+" — "+l.Detail)
+	}
+	return append(rows, "Upstream "+up.Address+" — "+up.Detail)
 }
 
 // Config accepts numeric port spellings (including spaces or a leading +)
@@ -86,13 +107,18 @@ func (s Status) Label() string {
 }
 
 func stopped(cfg config.Config) Status {
-	return Status{State: "Stopped", Icon: stoppedIcon, Diagnostics: unprobed(cfg, "stopped")}
+	s := idle(cfg, "stopped")
+	s.State, s.Icon = "Stopped", stoppedIcon
+	return s
 }
 
-func unprobed(cfg config.Config, listenerDetail string) []string {
-	var rows []string
+// idle is the snapshot before any measurement: Listeners carry the given
+// pending/stopped detail, the Upstream has not been probed.
+func idle(cfg config.Config, listenerDetail string) Status {
+	s := Status{Upstream: Endpoint{cfg.Upstream, "not probed"}}
 	for _, addr := range cfg.Listeners {
-		rows = append(rows, "Listener "+addr+" — "+listenerDetail)
+		s.Listeners = append(s.Listeners, Endpoint{addr, listenerDetail})
 	}
-	return append(rows, "Upstream "+cfg.Upstream+" — not probed")
+	s.Diagnostics = diagnostics(s.Listeners, s.Upstream)
+	return s
 }

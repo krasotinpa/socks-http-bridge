@@ -44,6 +44,15 @@ Start
    Listener and your Upstream, never a direct connection. It needs a
    running Listener and the Upstream reachable; the menu and forwarding
    keep working while it runs.
+5. Tray menu -> Open Log opens bridge.log in your Windows default app:
+   the exact file next to the exe, even when the folder path has spaces.
+   An opening failure shows a visible error. Tray menu -> About... shows
+   the build version, the MIT license and the project URL. Both actions
+   also work while the Bridge is Stopped and change no Config or traffic.
+6. Hover the tray icon for the Bridge State and a colored dot per
+   Listener address and the Upstream: green serving/reachable, red
+   failed to bind/unreachable, white inactive/not probed. The full
+   details stay in the menu under the Bridge State item.
 
 Only one Bridge runs per Windows session. If another Bridge (this
 edition or the Python edition) already holds the tray, a second launch

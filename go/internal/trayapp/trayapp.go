@@ -23,7 +23,9 @@ type Deps struct {
 	ExePath      func() (string, error)
 	Acquire      func() (release func(), ok bool, err error)
 	ShowError    func(title, text string)
-	ShowResult   func(text string) // Exit IP Test popup; nil reports through ShowError
+	ShowResult   func(text string)       // Exit IP Test popup; nil reports through ShowError
+	ShowAbout    func(text string)       // About popup; nil reports through ShowError
+	OpenPath     func(path string) error // OS default-app opener for Open Log
 	EditSettings func(config.Config, Apply)
 	RunTray      func(Status, Session) error
 }
@@ -88,7 +90,14 @@ func Run(d Deps) int {
 	defer logger.Close()
 	logger.Info("Portable tray starting; listeners=%v upstream=%s", cfg.Listeners, cfg.Upstream)
 
-	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, cfgPath, d.EditSettings, logger, fetchExitIP, resultPopup(d))); err != nil {
+	// Open Log opens the exact portable log next to the executable; a
+	// failure is visible in the tray UI, never silent.
+	openLog := func() {
+		if err := d.OpenPath(logPath); err != nil {
+			d.ShowError(title, fmt.Sprintf("Cannot open log %s: %v", logPath, err))
+		}
+	}
+	if err := d.RunTray(idle(cfg, "pending"), session(cfg, cfgPath, d.EditSettings, logger, fetchExitIP, resultPopup(d), aboutPopup(d), openLog)); err != nil {
 		logger.Error("Tray failed: %v", err)
 		d.ShowError(title, fmt.Sprintf("Tray failed: %v", err))
 		return 1

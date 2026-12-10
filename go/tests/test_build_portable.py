@@ -140,13 +140,27 @@ def test_go_build_is_console_free_windows_x64_from_go_module(
     cmd, cwd, env = _go_event(rig)
     assert cmd[1] == "build"
     assert "-trimpath" in cmd
-    assert cmd[cmd.index("-ldflags") + 1] == "-H windowsgui"
+    # The packaged About version is linker-injected from pyproject.toml;
+    # no runtime sidecar is trusted.
+    assert cmd[cmd.index("-ldflags") + 1] == (
+        "-H windowsgui -X github.com/krasotinpa/socks-http-bridge/"
+        "go/internal/trayapp.version=9.9.9")
     assert cmd[-1] == "./cmd/bridge-tray"
     assert cwd == rig.repo / "go"
     assert env is not None
     assert env["GOOS"] == "windows"
     assert env["GOARCH"] == "amd64"
     assert env["CGO_ENABLED"] == "0"
+
+
+def test_exe_version_follows_pyproject_not_a_constant(
+        rig: SimpleNamespace) -> None:
+    (rig.repo / "pyproject.toml").write_text(
+        '[project]\nname = "socks-http-bridge"\nversion = "7.7.7"\n',
+        encoding="utf-8")
+    bp.build(rig.repo, rig.out)
+    cmd, _cwd, _env = _go_event(rig)
+    assert "trayapp.version=7.7.7" in cmd[cmd.index("-ldflags") + 1]
 
 
 def test_dirty_tree_refuses_to_build(rig: SimpleNamespace) -> None:
@@ -249,5 +263,5 @@ def test_readme_documents_lifecycle_and_user_managed_protection() -> None:
         encoding="utf-8").lower()
     for topic in ("extract", "double-click", "exit", "update", "rollback",
                   "endpoint protection", "get-filehash", "config.json",
-                  "bridge.log"):
+                  "bridge.log", "open log", "about", "hover"):
         assert topic in text, f"README.txt does not document {topic!r}"

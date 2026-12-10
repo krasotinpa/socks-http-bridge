@@ -105,9 +105,13 @@ def read_version(repo_root: Path) -> str:
         return tomllib.load(fh)["project"]["version"]
 
 
-def build_exe(go: str, repo_root: Path, dest: Path) -> None:
+def build_exe(go: str, repo_root: Path, dest: Path, version: str) -> None:
     env = dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0")
-    result = run([go, "build", "-trimpath", "-ldflags", "-H windowsgui",
+    # The About version is linker-injected from pyproject.toml so the
+    # packaged binary reports its own build, never a runtime sidecar.
+    ldflags = ("-H windowsgui -X github.com/krasotinpa/socks-http-bridge/"
+               f"go/internal/trayapp.version={version}")
+    result = run([go, "build", "-trimpath", "-ldflags", ldflags,
                   "-o", str(dest), "./cmd/bridge-tray"],
                  cwd=repo_root / "go", env=env)
     if result.returncode != 0:
@@ -127,7 +131,7 @@ def build(repo_root: Path, out_dir: Path, revision: str = "HEAD") -> Path:
                   f"target: {TARGET}\n")
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "bridge-tray.exe"
-        build_exe(go, repo_root, exe)
+        build_exe(go, repo_root, exe, version)
         # Text members are LF-normalized so a checkout's core.autocrlf
         # cannot change the ZIP bytes. Reproducibility (same revision ->
         # same ZIP) holds for a fixed Go toolchain and build settings.
