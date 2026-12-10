@@ -1,5 +1,5 @@
 // Package applog is the bounded portable log: a dep-free mirror of Python's
-// RotatingFileHandler (src/socks_http_bridge/__main__.py) — roll over when a
+// RotatingFileHandler — roll over when a
 // record reaches maxBytes (shouldRollover's >=, including an empty current
 // file), keep at most `backups` numbered backups. The cap counts BYTES
 // (len(record)); Python counts characters — an accepted divergence for a

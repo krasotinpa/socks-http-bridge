@@ -12,7 +12,7 @@ digest, every scenario's explicit completion line and a successful job.
 Subcommands: tunnel, settings, guard (hosted-only), plus verify (checksum
 gate) and public (stage the allowlisted SHA-256 + report for upload). Each
 scenario uses disposable directories,
-in-process loopback fixtures (tests/fake_upstream.py, tests/targets.py),
+in-process loopback fixtures (fake_upstream.py, targets.py beside this),
 ephemeral ports and the private BRIDGE_MUTEX_NAME inherited from the job.
 Every launch re-verifies the EXE SHA-256 against the candidate identity.
 ASCII evidence lines go to --evidence and stdout.
@@ -32,8 +32,8 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-# Reuse the Python edition's hermetic fixtures instead of duplicating them.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+# Hermetic loopback fixtures live beside this driver (go/testdata).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_upstream import FakeUpstream
 from targets import EchoTarget, RecordingHttpTarget
 

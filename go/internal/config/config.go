@@ -1,5 +1,5 @@
 // Package config is the portable Config: load, save, validate.
-// Semantics mirror src/socks_http_bridge/config.py: host:port addresses,
+// Semantics mirror the retired Python edition's config: host:port addresses,
 // ports 1..65535, a non-empty Listener list deduplicated on the parsed
 // address, unknown JSON fields ignored, absent fields keep defaults.
 // Port parsing strips surrounding whitespace like Python int(); "+8118"

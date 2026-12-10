@@ -29,156 +29,15 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Typecheck
-        run: uv run mypy src
+        run: uv run mypy
       - name: Tests
         run: uv run pytest
 
-  # Issue #50 (spec #26): prove the one-liner against the PR's own code.
-  # Runs on manual dispatch and on PRs touching installer files; the gate
-  # step skips the heavy work otherwise. No Upstream exists on the runner,
-  # so the Listener answering 502 is a pass.
-  e2e-smoke:
-    name: e2e smoke (one-liner)
-    if: github.event_name != 'push'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      UV_PYTHON: "3.13"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Gate on installer changes
-        id: gate
-        shell: powershell
-        run: |
-          # runner context is not allowed in job-level env; export the scratch
-          # paths once here so every later step inherits them.
-          "BRIDGE_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'bridge-app')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-          "BRIDGE_SOURCE_TARBALL=$(Join-Path $env:RUNNER_TEMP 'bridge-smoke.tar.gz')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
-            'run=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-            exit 0
-          }
-          $changed = git diff --name-only '${{ github.event.pull_request.base.sha }}' HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $hit = @($changed | Where-Object {
-            $_ -match '^scripts/install\.(ps1|py)$|^\.github/workflows/ci\.yml$'
-          })
-          $run = if ($hit.Count -gt 0) { 'true' } else { 'false' }
-          "run=$run" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-          Write-Host "installer files changed: $($hit -join ', ') (smoke run=$run)"
-
-      - name: Build source tarball from this checkout
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        run: |
-          git archive --format=tar.gz --prefix=socks-http-bridge-smoke/ -o $env:BRIDGE_SOURCE_TARBALL HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # The delivered irm|iex form: env overrides only, no parameters.
-      # uv is bootstrapped by the script itself (no setup-uv in this job).
-      - name: Clean install (iex form, source override)
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        env: &dead-proxy-env
-          # #59: the client hint points HTTP(S)_PROXY at the Bridge itself,
-          # stopped during install/update sync; dead port 9 refuses connections.
-          HTTP_PROXY: "http://127.0.0.1:9"
-          HTTPS_PROXY: "http://127.0.0.1:9"
-          ALL_PROXY: "http://127.0.0.1:9"
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Invoke-Expression (Get-Content -Raw .\scripts\install.ps1)" 2>&1
-          $code = $LASTEXITCODE
-          $out | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) { exit $code }
-          if (-not ($out -match 'Bridge ready: channel stable, target local')) {
-            throw 'clean install did not reach the ready report'
-          }
-          if (-not ($out -match 'Bootstrapping uv')) {
-            throw 'uv bootstrap was not exercised (preinstalled uv on the runner?)'
-          }
-          if (-not ($out -match 'Syncing dependencies')) {
-            throw 'uv sync was not exercised'
-          }
-          $marker = Get-Content (Join-Path $env:BRIDGE_INSTALL_DIR 'install-marker.json') -Raw | ConvertFrom-Json
-          if ($marker.channel -ne 'stable' -or $marker.version -ne 'local') {
-            throw "unexpected install marker: channel=$($marker.channel) version=$($marker.version)"
-          }
-
-      - name: Smoke Listener over HTTP (502 tolerated)
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        run: |
-          $httpStatus = curl.exe --proxy http://127.0.0.1:8118 --max-time 20 -s -o NUL -w '%{http_code}' http://example.com/
-          Write-Host "HTTP status via Listener: $httpStatus"
-          if ($httpStatus -notin @('200', '502')) { throw "Listener did not answer HTTP (got '$httpStatus')" }
-
-      # A new target forces the real update path: stop -> swap -> restart.
-      - name: Re-run as update (new target, -File form)
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        env: *dead-proxy-env
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceTarball $env:BRIDGE_SOURCE_TARBALL -Version smoke-2 2>&1
-          $code = $LASTEXITCODE
-          $out | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) { exit $code }
-          if (-not ($out -match 'Stopping the running tray')) {
-            throw 're-run did not take the update path (no tray stop)'
-          }
-          $marker = Get-Content (Join-Path $env:BRIDGE_INSTALL_DIR 'install-marker.json') -Raw | ConvertFrom-Json
-          if ($marker.version -ne 'smoke-2') { throw "marker not updated: $($marker.version)" }
-
-      - name: Smoke Listener after update restart (502 tolerated)
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        run: |
-          $httpStatus = curl.exe --proxy http://127.0.0.1:8118 --max-time 20 -s -o NUL -w '%{http_code}' http://example.com/
-          Write-Host "HTTP status via Listener: $httpStatus"
-          if ($httpStatus -notin @('200', '502')) { throw "Listener did not answer HTTP after update (got '$httpStatus')" }
-
-      - name: Up-to-date re-run is a no-op
-        if: steps.gate.outputs.run == 'true'
-        shell: powershell
-        env: *dead-proxy-env
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $findTray = {
-            Get-CimInstance Win32_Process | Where-Object {
-              $_.CommandLine -like '*--tray*' -and $_.CommandLine -like "*$env:BRIDGE_INSTALL_DIR*"
-            } | Select-Object -First 1 -ExpandProperty ProcessId
-          }
-          $before = & $findTray
-          if (-not $before) { throw 'no tray running before the no-op re-run' }
-          $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceTarball $env:BRIDGE_SOURCE_TARBALL -Version smoke-2 2>&1
-          $code = $LASTEXITCODE
-          $out | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) { exit $code }
-          if (-not ($out -match 'Already up to date: channel stable, target smoke-2')) {
-            throw 'up-to-date re-run was not a no-op'
-          }
-          $after = & $findTray
-          if ($after -ne $before) { throw "no-op changed the tray PID ($before -> $after)" }
-
-      - name: Stop the smoke tray (best effort)
-        if: always() && steps.gate.outputs.run == 'true'
-        shell: powershell
-        run: |
-          Get-CimInstance Win32_Process | Where-Object {
-            $_.CommandLine -like '*--tray*' -and $_.CommandLine -like "*$env:BRIDGE_INSTALL_DIR*"
-          } | ForEach-Object { taskkill /F /PID $_.ProcessId }
-          exit 0
-
-  # Issue #73 (spec #71): the optional portable Go edition (ADR-0005).
-  # One module at go/; Python jobs above are unchanged. The exe smokes run
-  # in isolated runner folders from an alternate working directory (first
-  # run + folder move) — never against a live Bridge. Cross-edition
-  # contention runs both launch orders on the isolated runner; hermetic
-  # mutex tests plus the tray.py name-identity test pin the guard itself.
+  # Issue #73 (spec #71): the portable Go edition (ADR-0005, ADR-0006).
+  # One module at go/; the Python job above checks only the tooling. The
+  # exe smokes run in isolated runner folders from an alternate working
+  # directory (first run + folder move) — never against a live Bridge.
+  # Hermetic mutex tests plus the name-identity test pin the guard itself.
   # Issue #78: the smokes now drive the EXE extracted from the one candidate
   # ZIP built for the exact revision (SHA-256 verified, with deterministic
   # corrupted/mismatched negatives), not a separately compiled substitute.
@@ -212,7 +71,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.13"
-      - name: Sync Python edition (for cross-edition contention)
+      - name: Sync Python tooling (builder and CI driver)
         working-directory: .
         env:
           UV_PYTHON: "3.13"
@@ -315,8 +174,6 @@ jobs:
 
       - name: Allocate private loopback fixtures
         shell: powershell
-        env:
-          PYTHONPATH: ${{ github.workspace }}/tests
         run: |
           $peerDir = Join-Path $env:RUNNER_TEMP 'portable-peer'
           New-Item -ItemType Directory -Path $peerDir | Out-Null
@@ -514,158 +371,6 @@ jobs:
           & $py $driver guard "--dir-a=$dirA" "--dir-b=$dirB" "--exe-sha256=$($env:CI_EXE_SHA256)" "--evidence=$(Join-Path $env:CI_EVIDENCE_DIR 'guard.txt')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # AC3 (#73), order 1: Python incumbent, Go second. The Go-second
-      # shows a blocking MessageBox; close it via FindWindowW + WM_CLOSE
-      # (headless fallback: timeout + kill), then assert the incumbent is
-      # untouched and the second instance created no state.
-      - name: Cross-edition contention (Python first, Go second)
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Add-Type -Namespace CI -Name Win -MemberDefinition @'
-          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
-          [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
-          '@
-          $root = $env:GITHUB_WORKSPACE
-          $pyDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-py'
-          $goDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-go1'
-          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
-          New-Item -ItemType Directory -Force -Path $pyDir, $goDir, $cwd | Out-Null
-          $pyCfg = Join-Path $pyDir 'config.json'
-          $pyLog = Join-Path $pyDir 'py.log'
-          Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') $pyCfg
-          $pyExe = Join-Path $root '.venv\Scripts\python.exe'
-          $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
-          try {
-            $deadline = (Get-Date).AddSeconds(90)
-            $bound = $false
-            while (-not $bound) {
-              $py.Refresh()
-              if ($py.HasExited) { throw "Python incumbent exited early (code $($py.ExitCode))" }
-              try {
-                $c = New-Object Net.Sockets.TcpClient
-                $c.Connect('127.0.0.1', [int]$env:CI_MOVED_PORT)
-                $c.Close()
-                $bound = $true
-              } catch {
-                if ((Get-Date) -gt $deadline) { throw 'Python incumbent did not bind its Listener within 90 s' }
-                Start-Sleep -Milliseconds 250
-              }
-            }
-            $cfgBefore = [IO.File]::ReadAllBytes($pyCfg)
-            Copy-Item $env:CI_EXE (Join-Path $goDir 'bridge-tray.exe')
-            $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
-            $hwnd = [IntPtr]::Zero
-            $deadline = (Get-Date).AddSeconds(60)
-            while ($hwnd -eq [IntPtr]::Zero) {
-              $g.Refresh()
-              if ($g.HasExited) { break }
-              $hwnd = [CI.Win]::FindWindowW('#32770', 'Socks HTTP Bridge')
-              if ($hwnd -eq [IntPtr]::Zero) {
-                if ((Get-Date) -gt $deadline) { break }
-                Start-Sleep -Milliseconds 250
-              }
-            }
-            $boxSeen = $false
-            if ($hwnd -ne [IntPtr]::Zero) {
-              [CI.Win]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-              if (-not $g.WaitForExit(15000)) { Stop-Process -Id $g.Id -Force }
-              $g.Refresh()
-              if ($g.ExitCode -ne 1) { throw "Go-second exit code $($g.ExitCode), want 1" }
-              $boxSeen = $true
-              Write-Host 'Go-second showed the blocking explanation and exited 1'
-            } else {
-              if (-not $g.HasExited) { Stop-Process -Id $g.Id -Force }
-              $g.WaitForExit(10000) | Out-Null
-              Write-Host 'SKIP: the guard MessageBox was not observable on this runner; Go-second killed (message text pinned by hermetic tests)'
-            }
-            $py.Refresh()
-            if ($py.HasExited) { throw 'Python incumbent died during the Go-second launch' }
-            $cfgAfter = [IO.File]::ReadAllBytes($pyCfg)
-            if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Python incumbent Config changed' }
-            try {
-              $c = New-Object Net.Sockets.TcpClient
-              $c.Connect('127.0.0.1', [int]$env:CI_MOVED_PORT)
-              $c.Close()
-            } catch { throw 'Python incumbent no longer serves its Listener' }
-            if (Test-Path (Join-Path $goDir 'config.json')) { throw 'Go-second created a Config' }
-            if (Test-Path (Join-Path $goDir 'bridge.log')) { throw 'Go-second created a log' }
-            if (Get-Process bridge-tray -ErrorAction SilentlyContinue) { throw 'a Go tray is still running' }
-            if ($boxSeen) {
-              Write-Host 'cross-edition contention (Python first) passed'
-            } else {
-              Write-Host 'cross-edition contention (Python first) passed except the guard MessageBox, which was not observable here (SKIP)'
-            }
-          } finally {
-            if (-not $py.HasExited) { Stop-Process -Id $py.Id -Force -ErrorAction SilentlyContinue }
-            Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
-            # Order 2 launches the Go tray under the same private mutex: wait
-            # (bounded) until both processes are gone, otherwise a slow exit
-            # looks to the next step like real cross-edition contention.
-            $deadline = (Get-Date).AddSeconds(30)
-            while ($true) {
-              $py.Refresh()
-              $left = @(Get-Process bridge-tray -ErrorAction SilentlyContinue).Count -gt 0
-              if (-not ($left -or (-not $py.HasExited))) { break }
-              if ((Get-Date) -gt $deadline) {
-                Write-Warning 'order-1 processes were still exiting; order 2 may see spurious contention'
-                break
-              }
-              Start-Sleep -Milliseconds 200
-            }
-          }
-
-      # AC3 (#73), order 2: Go incumbent, Python second. Python-second is
-      # log-only (tray.py): it explains in its own log and exits 0 without
-      # binding or touching the incumbent.
-      - name: Cross-edition contention (Go first, Python second)
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = $env:GITHUB_WORKSPACE
-          $goDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-go2'
-          $pyDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-py2'
-          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
-          New-Item -ItemType Directory -Force -Path $goDir, $pyDir, $cwd | Out-Null
-          Copy-Item $env:CI_EXE (Join-Path $goDir 'bridge-tray.exe')
-          Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') (Join-Path $goDir 'config.json')
-          $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
-          try {
-            $cfg = Join-Path $goDir 'config.json'
-            $log = Join-Path $goDir 'bridge.log'
-            $deadline = (Get-Date).AddSeconds(60)
-            while (-not ((Test-Path $cfg) -and (Test-Path $log))) {
-              $g.Refresh()
-              if ($g.HasExited) { throw "Go incumbent exited early (code $($g.ExitCode))" }
-              if ((Get-Date) -gt $deadline) { throw 'Go incumbent did not create portable state within 60 s' }
-              Start-Sleep -Milliseconds 250
-            }
-            $cfgBefore = [IO.File]::ReadAllBytes($cfg)
-            $pyCfg = Join-Path $pyDir 'config.json'
-            $pyLog = Join-Path $pyDir 'py.log'
-            Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') $pyCfg
-            $pyExe = Join-Path $root '.venv\Scripts\python.exe'
-            $py = Start-Process -FilePath $pyExe -ArgumentList '-m','socks_http_bridge','--tray','--config',$pyCfg,'--log',$pyLog -WorkingDirectory $root -PassThru
-            if (-not $py.WaitForExit(60000)) {
-              Stop-Process -Id $py.Id -Force
-              throw 'Python-second did not exit within 60 s (log-only exit expected)'
-            }
-            if ($py.ExitCode -ne 0) { throw "Python-second exit code $($py.ExitCode), want 0" }
-            if ((Get-Content $pyLog -Raw) -notmatch 'Another Bridge instance is already running; exiting') {
-              throw 'Python-second did not log the contention explanation'
-            }
-            $g.Refresh()
-            if ($g.HasExited) { throw 'Go incumbent died during the Python-second launch' }
-            $cfgAfter = [IO.File]::ReadAllBytes($cfg)
-            if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString($cfgAfter)) { throw 'Go incumbent Config changed' }
-            if (@(Get-Process bridge-tray -ErrorAction SilentlyContinue).Count -ne 1) { throw 'more than one Go tray is running' }
-            $c = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CI_MOVED_PORT)
-            $c.Close()
-            Write-Host 'cross-edition contention (Go first) passed'
-          } finally {
-            Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
-          }
-
       # AC4 (#78) + review decision: the PUBLIC workflow artifact carries ONLY
       # the candidate SHA-256 and a test report (revision + outcome). The exact
       # candidate ZIP/EXE and any raw Config/log/evidence are NEVER uploaded to
@@ -730,7 +435,4 @@ jobs:
           $peerDir = Join-Path $env:RUNNER_TEMP 'portable-peer'
           if (Test-Path $peerDir) { New-Item -ItemType File -Force (Join-Path $peerDir 'stop') | Out-Null }
           Get-Process bridge-tray -ErrorAction SilentlyContinue | Stop-Process -Force
-          Get-CimInstance Win32_Process | Where-Object {
-            $_.CommandLine -like '*socks_http_bridge*--tray*' -and $_.CommandLine -like '*bridge-cross-*'
-          } | ForEach-Object { taskkill /F /PID $_.ProcessId }
           exit 0
