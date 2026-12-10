@@ -23,8 +23,19 @@ type Deps struct {
 	ExePath      func() (string, error)
 	Acquire      func() (release func(), ok bool, err error)
 	ShowError    func(title, text string)
+	ShowResult   func(text string) // Exit IP Test popup; nil reports through ShowError
 	EditSettings func(config.Config, Apply)
 	RunTray      func(Status, Session) error
+}
+
+// resultPopup is the Exit IP Test popup seam: a Deps without one still reports
+// the outcome through ShowError instead of dropping it (and never calls a nil
+// func).
+func resultPopup(d Deps) func(text string) {
+	if d.ShowResult != nil {
+		return d.ShowResult
+	}
+	return func(text string) { d.ShowError(exitIPTitle, text) }
 }
 
 // Run starts the portable tray and returns the process exit code.
@@ -77,7 +88,7 @@ func Run(d Deps) int {
 	defer logger.Close()
 	logger.Info("Portable tray starting; listeners=%v upstream=%s", cfg.Listeners, cfg.Upstream)
 
-	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, cfgPath, d.EditSettings, logger)); err != nil {
+	if err := d.RunTray(Status{Diagnostics: unprobed(cfg, "pending")}, session(cfg, cfgPath, d.EditSettings, logger, fetchExitIP, resultPopup(d))); err != nil {
 		logger.Error("Tray failed: %v", err)
 		d.ShowError(title, fmt.Sprintf("Tray failed: %v", err))
 		return 1

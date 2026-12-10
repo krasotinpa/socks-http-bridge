@@ -20,6 +20,7 @@ const (
 	Stop Command = iota
 	Start
 	Settings
+	ExitIPTest
 )
 
 // Apply submits a draft to the session that owns the serving Listeners.
@@ -53,7 +54,7 @@ func (r applyRequest) commit(current config.Config, active bool, path string) (c
 // snapshots so a stale Probe cannot override a user Stop or restart a Tunnel.
 type Session func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status))
 
-func session(cfg config.Config, path string, edit func(config.Config, Apply), log *applog.Logger) Session {
+func session(cfg config.Config, path string, edit func(config.Config, Apply), log *applog.Logger, exitIPFetch ExitIPFetch, showResult func(string)) Session {
 	return func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status)) {
 		type listener struct {
 			net.Listener
@@ -84,6 +85,21 @@ func session(cfg config.Config, path string, edit func(config.Config, Apply), lo
 		}
 		var editorDone chan struct{}
 		var previous Status
+		test := &exitIP{ctx: ctx, fetch: exitIPFetch, show: showResult}
+		// The test goes through a Listener that is actually serving, never
+		// merely the first configured one.
+		servingListener := func() string {
+			for _, addr := range cfg.Listeners {
+				if l, ok := bound[addr]; ok {
+					select {
+					case <-l.done:
+					default:
+						return addr
+					}
+				}
+			}
+			return ""
+		}
 		for ctx.Err() == nil {
 			var s Status
 			if desired == Start {
@@ -143,6 +159,10 @@ func session(cfg config.Config, path string, edit func(config.Config, Apply), lo
 						draft := config.Config{Listeners: slices.Clone(cfg.Listeners), Upstream: cfg.Upstream}
 						editorDone = make(chan struct{})
 						go func(done chan struct{}) { defer close(done); edit(draft, apply) }(editorDone)
+						continue
+					}
+					if next == ExitIPTest {
+						test.start(servingListener())
 						continue
 					}
 					if next == desired {

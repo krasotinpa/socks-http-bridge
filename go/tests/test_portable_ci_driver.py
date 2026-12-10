@@ -26,9 +26,12 @@ _spec.loader.exec_module(drv)
 def test_menu_ids_match_main_go_creation_order():
     # Worked example from main.go: state item (1), one disabled row per
     # initial diagnostic (listeners + upstream), separator, then Start,
-    # Stop, Settings, Exit — systray assigns sequential creation-order IDs.
-    assert drv.menu_ids(1) == {"start": 5, "stop": 6, "settings": 7, "exit": 8}
-    assert drv.menu_ids(2) == {"start": 6, "stop": 7, "settings": 8, "exit": 9}
+    # Stop, Settings, Exit IP Test, Exit — systray assigns sequential
+    # creation-order IDs.
+    assert drv.menu_ids(1) == {"start": 5, "stop": 6, "settings": 7,
+                               "exit_ip": 8, "exit": 9}
+    assert drv.menu_ids(2) == {"start": 6, "stop": 7, "settings": 8,
+                               "exit_ip": 9, "exit": 10}
 
 
 def test_last_bridge_state_reads_the_latest_logged_state():
