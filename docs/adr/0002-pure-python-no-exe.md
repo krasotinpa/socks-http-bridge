@@ -1,3 +1,7 @@
+> **Superseded by [ADR-0006](0006-go-only-edition.md):** the portable Go
+> edition becomes the only edition (spec #89). The original text and rationale
+> are preserved below.
+
 # Pure Python tray app, no packaged exe
 
 The app ships as source run by `pythonw.exe` (no console), installed by a script

@@ -1,3 +1,7 @@
+> **Superseded by [ADR-0006](0006-go-only-edition.md):** the portable Go
+> edition becomes the only edition (spec #89). The original text and rationale
+> are preserved below.
+
 # Hosted PowerShell one-liner: install and update from source tarballs
 
 ADR-0003 distributes source only, but the `git clone` + `scripts/install.py`
