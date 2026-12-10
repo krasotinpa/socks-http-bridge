@@ -263,5 +263,6 @@ def test_readme_documents_lifecycle_and_user_managed_protection() -> None:
         encoding="utf-8").lower()
     for topic in ("extract", "double-click", "exit", "update", "rollback",
                   "endpoint protection", "get-filehash", "config.json",
-                  "bridge.log", "open log", "about", "hover"):
+                  "bridge.log", "open log", "about", "hover",
+                  "migration", "startup"):
         assert topic in text, f"README.txt does not document {topic!r}"
