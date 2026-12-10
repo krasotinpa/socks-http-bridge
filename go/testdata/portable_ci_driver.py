@@ -44,14 +44,15 @@ def menu_ids(listener_count: int) -> dict[str, int]:
 
     main.go builds: state item (1), one disabled row per initial
     diagnostic (listener_count listeners + 1 upstream), a separator,
-    then Start, Stop, Settings, Exit IP Test, Exit. fyne.io/systray
-    assigns sequential IDs in creation order (pinned by go.mod); later
-    diagnostic rows only append IDs, so these command IDs stay stable
-    for the process lifetime.
+    then Start, Stop, Settings, Exit IP Test, Open Log, About, Exit.
+    fyne.io/systray assigns sequential IDs in creation order (pinned by
+    go.mod); later diagnostic rows only append IDs, so these command IDs
+    stay stable for the process lifetime.
     """
     base = 1 + (listener_count + 1) + 1  # state + rows + separator
     return {"start": base + 1, "stop": base + 2, "settings": base + 3,
-            "exit_ip": base + 4, "exit": base + 5}
+            "exit_ip": base + 4, "open_log": base + 5, "about": base + 6,
+            "exit": base + 7}
 
 
 _STATE_RE = re.compile(r"Bridge State: (\w+);")

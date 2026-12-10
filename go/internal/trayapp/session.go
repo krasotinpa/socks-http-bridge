@@ -21,6 +21,8 @@ const (
 	Start
 	Settings
 	ExitIPTest
+	OpenLog
+	About
 )
 
 // Apply submits a draft to the session that owns the serving Listeners.
@@ -54,7 +56,7 @@ func (r applyRequest) commit(current config.Config, active bool, path string) (c
 // snapshots so a stale Probe cannot override a user Stop or restart a Tunnel.
 type Session func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status))
 
-func session(cfg config.Config, path string, edit func(config.Config, Apply), log *applog.Logger, exitIPFetch ExitIPFetch, showResult func(string)) Session {
+func session(cfg config.Config, path string, edit func(config.Config, Apply), log *applog.Logger, exitIPFetch ExitIPFetch, showResult func(string), showAbout func(string), openLog func()) Session {
 	return func(ctx context.Context, ticks <-chan time.Time, commands <-chan Command, show func(Status)) {
 		type listener struct {
 			net.Listener
@@ -86,6 +88,9 @@ func session(cfg config.Config, path string, edit func(config.Config, Apply), lo
 		var editorDone chan struct{}
 		var previous Status
 		test := &exitIP{ctx: ctx, fetch: exitIPFetch, show: showResult}
+		// About and Open Log are available in every state, run off the loop
+		// and never touch Config, Listeners or Tunnels.
+		aboutAction, logAction := &action{ctx: ctx}, &action{ctx: ctx}
 		// The test goes through a Listener that is actually serving, never
 		// merely the first configured one.
 		servingListener := func() string {
@@ -163,6 +168,14 @@ func session(cfg config.Config, path string, edit func(config.Config, Apply), lo
 					}
 					if next == ExitIPTest {
 						test.start(servingListener())
+						continue
+					}
+					if next == About {
+						aboutAction.run(func() { showAbout(aboutText(version)) })
+						continue
+					}
+					if next == OpenLog {
+						logAction.run(openLog)
 						continue
 					}
 					if next == desired {
