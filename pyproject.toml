@@ -37,8 +37,9 @@ packages = ["src/socks_http_bridge"]
 exclude = ["/go"]
 
 [tool.pytest.ini_options]
-# go/tests holds the portable-candidate builder tests (housed under /go,
-# excluded from the sdist); a normal repo check still collects them.
+# go/tests holds the self-contained tooling tests (portable-candidate builder,
+# CI driver, icon generator; housed under /go, excluded from the sdist); a
+# normal repo check still collects them.
 testpaths = ["tests", "go/tests"]
 
 [tool.mypy]

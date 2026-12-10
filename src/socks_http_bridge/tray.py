@@ -47,8 +47,7 @@ def _tip_len(text: str) -> int:
 def make_icon_image(state: BridgeState) -> Image.Image:
     """The bundled Bridge glyph PNG for this Bridge State (issue #45).
 
-    Static assets in ``assets/`` (regenerate: scripts/make_icons.py);
-    the tray never draws at runtime.
+    Static committed assets in ``assets/``; the tray never draws at runtime.
     """
     name = f"icon-{state.name.lower()}.png"
     data = (resources.files("socks_http_bridge")
