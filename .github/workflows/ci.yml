@@ -707,18 +707,17 @@ jobs:
             throw 'the public test report is not PASS; read test-report.txt in the artifact'
           }
 
-      # Explicit allowlist, enforced in code: stage_public_evidence writes only
-      # candidate-sha256.txt and test-report.txt and deletes anything else in
-      # that folder, so this wildcard cannot publish a ZIP, EXE, BUILD-INFO or
-      # raw Config/log. The digest file is absent when the checksum gate never
-      # verified a candidate, which is why the path is not two fixed names;
-      # if-no-files-found keeps an empty staging a hard failure.
+      # Keep the upload allowlist explicit even if staging leaves extra files.
+      # A report without a verified digest is valid on failure; the action's
+      # if-no-files-found setting applies to the combined matches.
       - name: Upload public evidence (SHA-256 and report only)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: portable-evidence-78
-          path: ${{ runner.temp }}/bridge-public/*
+          path: |
+            ${{ runner.temp }}/bridge-public/candidate-sha256.txt
+            ${{ runner.temp }}/bridge-public/test-report.txt
           retention-days: 7
           if-no-files-found: error
 
