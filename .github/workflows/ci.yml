@@ -179,6 +179,12 @@ jobs:
   # run + folder move) — never against a live Bridge. Cross-edition
   # contention runs both launch orders on the isolated runner; hermetic
   # mutex tests plus the tray.py name-identity test pin the guard itself.
+  # Issue #78: the smokes now drive the EXE extracted from the one candidate
+  # ZIP built for the exact revision (SHA-256 verified, with deterministic
+  # corrupted/mismatched negatives), not a separately compiled substitute.
+  # Hosted driver scenarios add real CONNECT/HTTP, partial bind/retry,
+  # Stop/Start, observable Settings/Apply and the isolated duplicate guard.
+  # Visual-only acceptance is deferred to the manual #79 gate.
   go-checks:
     name: go checks (windows)
     runs-on: windows-latest
@@ -197,8 +203,6 @@ jobs:
         run: go vet ./...
       - name: Tests
         run: go test ./...
-      - name: Build console-free tray exe
-        run: go build -ldflags "-H windowsgui" -o bridge-tray.exe ./cmd/bridge-tray
 
       - uses: astral-sh/setup-uv@v10.3.3
         with:
@@ -208,6 +212,90 @@ jobs:
         env:
           UV_PYTHON: "3.13"
         run: uv sync --locked
+
+      # Issue #78: build ONE candidate for the exact checked-out revision.
+      # build_portable.py fails closed unless the tree is clean and the
+      # revision equals HEAD, so BUILD-INFO.txt names the very source built.
+      # The exe inside the ZIP is the candidate; no separately compiled
+      # substitute is tested anywhere below.
+      - name: Build portable candidate ZIP for the exact revision
+        shell: powershell
+        working-directory: .
+        run: |
+          $candidate = Join-Path $env:RUNNER_TEMP 'bridge-candidate'
+          New-Item -ItemType Directory -Force -Path $candidate | Out-Null
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $builder = Join-Path $env:GITHUB_WORKSPACE 'go\scripts\build_portable.py'
+          $ErrorActionPreference = 'Continue'
+          $out = & $py $builder --out-dir $candidate --revision HEAD 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          "CI_CANDIDATE_DIR=$candidate" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+
+      # AC1 (#78): validate the SHA-256 before any extraction/run, and prove
+      # the gate rejects a corrupted archive and a mismatched sidecar. The
+      # negative inputs are deterministic (one flipped byte; an all-f digest).
+      - name: Verify candidate checksum (with deterministic negative checks)
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
+          $zip = Get-ChildItem $env:CI_CANDIDATE_DIR -Filter '*.zip' | Select-Object -First 1
+          $sidecar = "$($zip.FullName).sha256"
+          & $py $driver verify --zip $zip.FullName --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw 'candidate checksum verification failed' }
+          $negDir = Join-Path $env:CI_CANDIDATE_DIR 'negative'
+          New-Item -ItemType Directory -Force -Path $negDir | Out-Null
+          $corrupt = Join-Path $negDir $zip.Name
+          $bytes = [IO.File]::ReadAllBytes($zip.FullName)
+          $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 0xFF
+          [IO.File]::WriteAllBytes($corrupt, $bytes)
+          & $py $driver verify --zip $corrupt --sidecar $sidecar
+          if ($LASTEXITCODE -eq 0) { throw 'corrupted archive was NOT rejected' }
+          Write-Host 'negative check: corrupted archive rejected (digest mismatch)'
+          $badSidecar = Join-Path $env:CI_CANDIDATE_DIR 'mismatched.sha256'
+          Set-Content -Path $badSidecar -Value ("{0}  {1}" -f ('f' * 64), $zip.Name) -Encoding ascii
+          & $py $driver verify --zip $zip.FullName --sidecar $badSidecar
+          if ($LASTEXITCODE -eq 0) { throw 'mismatched sidecar was NOT rejected' }
+          Write-Host 'negative check: mismatched sidecar rejected'
+          Remove-Item $badSidecar
+          Remove-Item $negDir -Recurse -Force
+          "CI_ZIP=$($zip.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "CI_ZIP_SHA256=$((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+
+      # Extract the verified candidate and pin the EXE identity every later
+      # launch re-checks. The candidate revision must equal the checkout.
+      - name: Extract candidate and pin the EXE identity
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $extracted = Join-Path $env:RUNNER_TEMP 'bridge-extracted'
+          New-Item -ItemType Directory -Force -Path $extracted | Out-Null
+          Expand-Archive -Path $env:CI_ZIP -DestinationPath $extracted -Force
+          $exe = Join-Path $extracted 'bridge-tray.exe'
+          if (-not (Test-Path $exe)) { throw 'extracted candidate has no bridge-tray.exe' }
+          $exeSha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $buildInfo = Get-Content (Join-Path $extracted 'BUILD-INFO.txt') -Raw
+          Write-Host $buildInfo
+          $revision = ($buildInfo | Select-String 'revision:\s*(\S+)').Matches[0].Groups[1].Value
+          $head = git rev-parse HEAD
+          if ($revision -ne $head) { throw "candidate revision $revision != checkout $head" }
+          $evidence = Join-Path $env:RUNNER_TEMP 'bridge-evidence'
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          @(
+            "candidate revision: $revision",
+            "zip: $(Split-Path $env:CI_ZIP -Leaf)",
+            "zip sha256: $env:CI_ZIP_SHA256",
+            "exe sha256: $exeSha"
+          ) | Set-Content -Path (Join-Path $evidence 'candidate-identity.txt') -Encoding ascii
+          "CI_EXE=$exe" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "CI_EXE_SHA256=$exeSha" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "CI_REVISION=$revision" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "CI_EVIDENCE_DIR=$evidence" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Allocate private loopback fixtures
         shell: powershell
@@ -243,7 +331,7 @@ jobs:
           $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           New-Item -ItemType Directory -Force -Path $cwd | Out-Null
-          Copy-Item .\bridge-tray.exe (Join-Path $dir 'bridge-tray.exe')
+          Copy-Item $env:CI_EXE (Join-Path $dir 'bridge-tray.exe')
           $exe = Join-Path $dir 'bridge-tray.exe'
           $cfg = Join-Path $dir 'config.json'
           $log = Join-Path $dir 'bridge.log'
@@ -319,6 +407,91 @@ jobs:
           Stop-Process -Id $p.Id -Force
           Write-Host 'folder-move smoke passed'
 
+      # AC1 (#78): data-preserving update. Extracting the candidate over a
+      # folder that already holds state must keep the active config.json and
+      # bridge.log (the ZIP ships config.example.json, never config.json),
+      # and the updated exe must still serve the preserved Config.
+      - name: Portable data-preserving update (extract over existing state)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-portable-moved'
+          $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
+          $cfg = Join-Path $dir 'config.json'
+          $log = Join-Path $dir 'bridge.log'
+          $cfgBefore = [IO.File]::ReadAllBytes($cfg)
+          $logBefore = [IO.File]::ReadAllBytes($log)
+          Expand-Archive -Path $env:CI_ZIP -DestinationPath $dir -Force
+          if ([BitConverter]::ToString($cfgBefore) -ne [BitConverter]::ToString([IO.File]::ReadAllBytes($cfg))) { throw 'update overwrote the active Config' }
+          if ([BitConverter]::ToString($logBefore) -ne [BitConverter]::ToString([IO.File]::ReadAllBytes($log))) { throw 'update overwrote the log' }
+          $exeSha = (Get-FileHash (Join-Path $dir 'bridge-tray.exe') -Algorithm SHA256).Hash.ToLower()
+          if ($exeSha -ne $env:CI_EXE_SHA256) { throw 'updated exe is not the candidate' }
+          $p = Start-Process -FilePath (Join-Path $dir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            $bound = $false
+            while (-not $bound) {
+              $p.Refresh()
+              if ($p.HasExited) { throw "tray exited early after update (code $($p.ExitCode))" }
+              try {
+                $c = New-Object Net.Sockets.TcpClient
+                $c.Connect('127.0.0.1', [int]$env:CI_MOVED_PORT)
+                $c.Close()
+                $bound = $true
+              } catch {
+                if ((Get-Date) -gt $deadline) { throw 'updated tray did not bind the preserved Listener' }
+                Start-Sleep -Milliseconds 250
+              }
+            }
+          } finally { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+          Write-Host 'data-preserving update passed'
+
+      # AC2/AC3 (#78): drive the extracted candidate exe through the tray at
+      # the Win32 message layer (no product CLI, none added). These run ONLY
+      # on the hosted windows-latest runner, never on a developer desktop.
+      # Visual-only acceptance (icon pixels, menu rendering, tooltip layout)
+      # is explicitly deferred to the manual #79 gate, not automated here.
+      - name: Packaged tunnel scenario (CONNECT, HTTP, partial bind/retry, Stop/Start)
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-tunnel'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item $env:CI_EXE (Join-Path $dir 'bridge-tray.exe')
+          & $py $driver tunnel --dir $dir --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'tunnel.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Packaged Settings/Apply scenario (observable outcomes, no-op, restart confirm)
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
+          $dir = Join-Path $env:RUNNER_TEMP 'bridge-settings'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item $env:CI_EXE (Join-Path $dir 'bridge-tray.exe')
+          & $py $driver settings --dir $dir --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'settings.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Packaged duplicate-guard scenario (isolated processes)
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
+          $dirA = Join-Path $env:RUNNER_TEMP 'bridge-guard-a'
+          $dirB = Join-Path $env:RUNNER_TEMP 'bridge-guard-b'
+          New-Item -ItemType Directory -Force -Path $dirA, $dirB | Out-Null
+          Copy-Item $env:CI_EXE (Join-Path $dirA 'bridge-tray.exe')
+          Copy-Item $env:CI_EXE (Join-Path $dirB 'bridge-tray.exe')
+          & $py $driver guard --dir-a $dirA --dir-b $dirB --exe-sha256 $env:CI_EXE_SHA256 --evidence (Join-Path $env:CI_EVIDENCE_DIR 'guard.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # AC3 (#73), order 1: Python incumbent, Go second. The Go-second
       # shows a blocking MessageBox; close it via FindWindowW + WM_CLOSE
       # (headless fallback: timeout + kill), then assert the incumbent is
@@ -358,7 +531,7 @@ jobs:
               }
             }
             $cfgBefore = [IO.File]::ReadAllBytes($pyCfg)
-            Copy-Item (Join-Path $root 'go\bridge-tray.exe') (Join-Path $goDir 'bridge-tray.exe')
+            Copy-Item $env:CI_EXE (Join-Path $goDir 'bridge-tray.exe')
             $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
             $hwnd = [IntPtr]::Zero
             $deadline = (Get-Date).AddSeconds(60)
@@ -412,7 +585,7 @@ jobs:
           $pyDir = Join-Path $env:RUNNER_TEMP 'bridge-cross-py2'
           $cwd = Join-Path $env:RUNNER_TEMP 'bridge-elsewhere'
           New-Item -ItemType Directory -Force -Path $goDir, $pyDir, $cwd | Out-Null
-          Copy-Item (Join-Path $root 'go\bridge-tray.exe') (Join-Path $goDir 'bridge-tray.exe')
+          Copy-Item $env:CI_EXE (Join-Path $goDir 'bridge-tray.exe')
           Copy-Item (Join-Path $env:RUNNER_TEMP 'bridge-portable-moved\config.json') (Join-Path $goDir 'config.json')
           $g = Start-Process -FilePath (Join-Path $goDir 'bridge-tray.exe') -WorkingDirectory $cwd -PassThru
           try {
@@ -450,6 +623,41 @@ jobs:
           } finally {
             Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
           }
+
+      # AC4 (#78) + review decision: the PUBLIC workflow artifact carries ONLY
+      # the candidate SHA-256 and a test report (revision + outcome). The exact
+      # candidate ZIP/EXE and any raw Config/log/evidence are NEVER uploaded to
+      # a public artifact, release or tag, and no "collaborators only" claim is
+      # made (public-repo artifacts are publicly downloadable). A trusted
+      # rerun/acceptance run MUST retain the exact tested bytes in an approved
+      # PRIVATE destination before its runner exits; #79 stays blocked until
+      # that transfer is configured and verified against the report digest.
+      # Never substitute an archive with a different digest or publish it in CI.
+      - name: Stage public evidence (allowlist - digest and report only)
+        if: always()
+        shell: powershell
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts\python.exe'
+          $driver = Join-Path $env:GITHUB_WORKSPACE 'go\testdata\portable_ci_driver.py'
+          $public = Join-Path $env:RUNNER_TEMP 'bridge-public'
+          $zipName = if ($env:CI_ZIP) { Split-Path $env:CI_ZIP -Leaf } else { '' }
+          & $py $driver public --out $public --evidence-dir $env:CI_EVIDENCE_DIR --revision $env:CI_REVISION --zip-name $zipName --zip-sha256 $env:CI_ZIP_SHA256 --exe-sha256 $env:CI_EXE_SHA256
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Explicit allowlist: only these two named files are uploaded. No ZIP,
+      # EXE, BUILD-INFO, raw Config/log, and no broad evidence directory.
+      - name: Upload public evidence (SHA-256 and report only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-evidence-78
+          path: |
+            ${{ runner.temp }}/bridge-public/candidate-sha256.txt
+            ${{ runner.temp }}/bridge-public/test-report.txt
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Stop any leftover smoke tray (best effort)
         if: always()
