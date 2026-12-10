@@ -279,6 +279,8 @@ jobs:
           if ($verified -notmatch '^[0-9a-f]{64}$') { throw "the checksum gate produced no usable digest ('$verified')" }
           "CI_ZIP=$($zip.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
           "CI_ZIP_SHA256=$verified" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          # The runner propagates LASTEXITCODE; the last negative check intentionally returned 1.
+          exit 0
 
       # Extract the verified candidate and pin the EXE identity every later
       # launch re-checks. The candidate revision must equal the checkout.
