@@ -18,7 +18,10 @@ func fetchExitIP(ctx context.Context, listener string) (exitip.Result, error) {
 	return exitip.Fetch(ctx, listener, exitip.URL)
 }
 
-const noServingListener = "Exit IP Test: no Listener is serving; start the Bridge first."
+// exitIPTitle labels the result popup and its ShowError fallback.
+const exitIPTitle = "Exit IP Test"
+
+const noServingListener = "Exit IP Test: no Listener is serving; start the Bridge or fix the failed Listener."
 
 // exitIPText is the result popup: absent geography reads "unknown".
 func exitIPText(result exitip.Result, err error) string {
@@ -44,20 +47,26 @@ type exitIP struct {
 	busy  atomic.Bool
 }
 
+// start runs one test off the session loop: a single flight, held until the
+// popup is dismissed, so repeated clicks never stack modal windows and neither
+// branch reports once the session is gone.
 func (x *exitIP) start(listener string) {
-	if listener == "" {
-		go x.show(noServingListener)
+	if !x.busy.CompareAndSwap(false, true) {
 		return
 	}
-	if !x.busy.CompareAndSwap(false, true) {
-		return // one test at a time, as a second popup would only be noise
-	}
 	go func() {
-		defer x.busy.Store(false)
-		result, err := x.fetch(x.ctx, listener)
+		defer x.busy.Store(false) // released when the popup returns
 		if x.ctx.Err() != nil {
-			return // Exit: no popup while the process is going away
+			return // Exit: no request and no popup while going away
 		}
-		x.show(exitIPText(result, err))
+		text := noServingListener
+		if listener != "" {
+			result, err := x.fetch(x.ctx, listener)
+			if x.ctx.Err() != nil {
+				return
+			}
+			text = exitIPText(result, err)
+		}
+		x.show(text)
 	}()
 }

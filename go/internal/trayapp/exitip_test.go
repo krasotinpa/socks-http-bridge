@@ -25,11 +25,10 @@ type harness struct {
 	ticks    chan time.Time
 	states   chan Status
 	rendered chan struct{}
-	results  chan string
 	done     chan struct{}
 }
 
-func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetch) *harness {
+func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetch, popup func(string)) *harness {
 	t.Helper()
 	log, err := applog.Open(filepath.Join(t.TempDir(), "bridge.log"), applog.DefaultMaxBytes, applog.DefaultBackups)
 	if err != nil {
@@ -38,8 +37,7 @@ func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetc
 	ctx, exit := context.WithCancel(t.Context())
 	h := &harness{
 		commands: make(chan Command), ticks: make(chan time.Time),
-		states: make(chan Status), rendered: make(chan struct{}),
-		results: make(chan string, 2), done: make(chan struct{}),
+		states: make(chan Status), rendered: make(chan struct{}), done: make(chan struct{}),
 	}
 	show := func(s Status) {
 		select {
@@ -54,7 +52,7 @@ func startSession(t *testing.T, cfg config.Config, path string, fetch ExitIPFetc
 	}
 	go func(done chan struct{}) {
 		defer close(done)
-		session(cfg, path, func(config.Config, Apply) {}, log, fetch, func(text string) { h.results <- text })(ctx, h.ticks, h.commands, show)
+		session(cfg, path, func(config.Config, Apply) {}, log, fetch, popup)(ctx, h.ticks, h.commands, show)
 	}(h.done)
 	t.Cleanup(func() {
 		exit()
@@ -131,7 +129,8 @@ func TestExitIPTestUsesAServingListenerAndDoesNotBlockTheSession(t *testing.T) {
 		<-release
 		return exitip.Result{IP: "203.0.113.9", Country: "FI", City: "Helsinki", Org: "Example VPN AS64500"}, nil
 	})
-	h := startSession(t, cfg, path, fetch)
+	results := make(chan string, 2)
+	h := startSession(t, cfg, path, fetch, func(text string) { results <- text })
 
 	s := h.pending(t, "Degraded") // the first configured Listener cannot bind
 	if len(s.Diagnostics) != 3 || !strings.Contains(s.Diagnostics[0], "failed to bind") || !strings.Contains(s.Diagnostics[1], "serving") {
@@ -149,7 +148,7 @@ func TestExitIPTestUsesAServingListenerAndDoesNotBlockTheSession(t *testing.T) {
 		t.Fatal("the Exit IP Test never started")
 	}
 	select {
-	case text := <-h.results:
+	case text := <-results:
 		t.Fatalf("result shown before the fetch finished: %q", text)
 	default:
 	}
@@ -158,7 +157,7 @@ func TestExitIPTestUsesAServingListenerAndDoesNotBlockTheSession(t *testing.T) {
 	h.state(t, "Stopped")
 	unblock()
 	select {
-	case text := <-h.results:
+	case text := <-results:
 		want := "Exit IP: 203.0.113.9\nCountry: FI\nCity: Helsinki\nASN/org: Example VPN AS64500"
 		if text != want {
 			t.Fatalf("result = %q, want %q", text, want)
@@ -182,15 +181,16 @@ func TestExitIPTestWithoutAServingListenerAsksForStart(t *testing.T) {
 		calls.Add(1)
 		return exitip.Result{IP: "203.0.113.9"}, nil
 	})
-	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch)
+	results := make(chan string, 2)
+	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, func(text string) { results <- text })
 
 	h.state(t, "Running")
 	h.click(t, Stop)
 	h.state(t, "Stopped")
 	h.click(t, ExitIPTest)
 	select {
-	case text := <-h.results:
-		if !strings.Contains(text, "no Listener is serving") || !strings.Contains(text, "start the Bridge first") {
+	case text := <-results:
+		if !strings.Contains(text, "no Listener is serving") || !strings.Contains(text, "start the Bridge") {
 			t.Fatalf("result = %q, want an actionable no-Listener message", text)
 		}
 	case <-time.After(limit):
@@ -198,6 +198,110 @@ func TestExitIPTestWithoutAServingListenerAsksForStart(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("the test made %d requests without a serving Listener", calls.Load())
+	}
+}
+
+// A popup that stays open must swallow further clicks: one message window at a
+// time, no request behind it, and the gate reopens once it is dismissed.
+func TestExitIPTestShowsOnePopupForRepeatedClicksWhileStopped(t *testing.T) {
+	cfg := config.Config{Listeners: []string{freeAddress(t)}, Upstream: loopback(t).Addr().String()}
+	var fetched atomic.Int32
+	fetch := ExitIPFetch(func(context.Context, string) (exitip.Result, error) {
+		fetched.Add(1)
+		return exitip.Result{IP: "203.0.113.9"}, nil
+	})
+	popups := make(chan string, 2)
+	release := make(chan struct{})
+	popup := func(text string) {
+		popups <- text // visible to the test while this popup is still open
+		<-release
+	}
+	h := startSession(t, cfg, filepath.Join(t.TempDir(), "config.json"), fetch, popup)
+
+	h.state(t, "Running")
+	h.click(t, Stop)
+	h.state(t, "Stopped")
+
+	h.click(t, ExitIPTest) // the first popup opens and stays open
+	select {
+	case text := <-popups:
+		if !strings.Contains(text, "no Listener is serving") {
+			t.Fatalf("first popup = %q", text)
+		}
+	case <-time.After(limit):
+		t.Fatal("no popup for the first click")
+	}
+	h.click(t, ExitIPTest) // ignored while the first popup is still open
+	h.click(t, Start)      // FIFO barrier: the ignored click has been handled
+	h.state(t, "Running")
+	select {
+	case text := <-popups:
+		t.Fatalf("second popup %q appeared while the first was open", text)
+	default:
+	}
+	h.click(t, Stop) // the open popup still leaves menu actions working
+	h.state(t, "Stopped")
+
+	close(release) // dismiss the first popup; the gate must reopen
+	deadline := time.Now().Add(limit)
+	for {
+		h.click(t, ExitIPTest)
+		select {
+		case text := <-popups:
+			if !strings.Contains(text, "no Listener is serving") {
+				t.Fatalf("popup after dismissal = %q", text)
+			}
+			if fetched.Load() != 0 {
+				t.Fatalf("the test made %d requests with no serving Listener", fetched.Load())
+			}
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a dismissed popup never released the single-flight gate")
+		}
+	}
+}
+
+// After Exit the session context is done: neither branch may fetch or open a
+// popup while the process is going away.
+func TestExitIPStaysSilentAfterExit(t *testing.T) {
+	ctx, exit := context.WithCancel(t.Context())
+	exit()
+	var fetched, shown atomic.Int32
+	fetch := func(context.Context, string) (exitip.Result, error) {
+		fetched.Add(1)
+		return exitip.Result{IP: "203.0.113.9"}, nil
+	}
+	show := func(string) { shown.Add(1) }
+	// One instance per branch: both must actually run, not skip on a busy gate.
+	for _, listener := range []string{"127.0.0.1:8118", ""} {
+		x := &exitIP{ctx: ctx, fetch: fetch, show: show}
+		x.start(listener)
+	}
+	// Both branches must stay silent once the session is gone; the only
+	// observable is that nothing ever appears.
+	time.Sleep(200 * time.Millisecond)
+	if fetched.Load() != 0 || shown.Load() != 0 {
+		t.Fatalf("after Exit: %d fetches, %d popups; want none", fetched.Load(), shown.Load())
+	}
+}
+
+func TestResultPopupFallsBackToShowError(t *testing.T) {
+	var shown []string
+	fallback := resultPopup(Deps{ShowError: func(title, text string) { shown = append(shown, title+": "+text) }})
+	fallback("boom")
+	if len(shown) != 1 || !strings.Contains(shown[0], "Exit IP Test") || !strings.Contains(shown[0], "boom") {
+		t.Fatalf("shown = %q, want the outcome through ShowError", shown)
+	}
+	var viaResult string
+	direct := resultPopup(Deps{
+		ShowResult: func(text string) { viaResult = text },
+		ShowError:  func(string, string) { t.Error("ShowError used despite a result seam") },
+	})
+	direct("ok")
+	if viaResult != "ok" {
+		t.Fatalf("result seam not used: %q", viaResult)
 	}
 }
 

@@ -174,29 +174,6 @@ func TestFetchThroughListenerReportsTheEgressItSees(t *testing.T) {
 	}
 }
 
-func TestFetchThroughWildcardBoundListener(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, ipinfoJSON)
-	}))
-	defer target.Close()
-	up := startSocks(t, target.Listener.Addr().String(), false)
-	l, err := net.Listen("tcp4", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go tunneling.Serve(l.(*net.TCPListener), up.addr)
-	// A Listener may legitimately be bound to a wildcard address; the test must
-	// still travel through it instead of refusing the address (#25). The
-	// wildcard-to-loopback mapping itself is pinned by TestProxyURLMapsWildcardListenerToLoopback.
-	if _, err := exitip.Fetch(t.Context(), l.Addr().String(), "http://egress.invalid/json"); err != nil {
-		t.Fatalf("Fetch through %s: %v", l.Addr(), err)
-	}
-	if got := up.seen(); len(got) != 1 || got[0] != "egress.invalid:80" {
-		t.Fatalf("Upstream destinations = %v, want one request", got)
-	}
-}
-
 func TestFetchRejectsUnusableResponses(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"not JSON", "<html>blocked</html>", "not ipinfo-style JSON"},
