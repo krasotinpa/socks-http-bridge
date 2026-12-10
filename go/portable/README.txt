@@ -39,6 +39,11 @@ Start
 3. Open Settings... from the tray menu to edit the Listeners and the
    Upstream (your VPN's local SOCKS5 address), then Apply. Point your
    HTTP clients at a configured Listener.
+4. Tray menu -> Exit IP Test shows the public egress IP, country, city and
+   ASN/org the Bridge actually provides: one request through a serving
+   Listener and your Upstream, never a direct connection. It needs a
+   running Listener and the Upstream reachable; the menu and forwarding
+   keep working while it runs.
 
 Only one Bridge runs per Windows session. If another Bridge (this
 edition or the Python edition) already holds the tray, a second launch

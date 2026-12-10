@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -48,6 +49,21 @@ func ParseAddress(value, name string) (string, int, error) {
 		return "", 0, fmt.Errorf("%s: port in %q is outside 1..65535", name, value)
 	}
 	return host, port, nil
+}
+
+// ConnectAddress is the self-connect destination for a bound Listener
+// address: Windows rejects connect() to a wildcard bind (WinError 10049), so
+// map wildcards to loopback. Bind addresses are never rewritten (#25).
+func ConnectAddress(value string) string {
+	host, port, _ := ParseAddress(value, "") // Run validated Config before this
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	switch host {
+	case "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)

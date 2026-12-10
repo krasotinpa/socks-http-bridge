@@ -21,6 +21,7 @@ func main() {
 		ExePath:      os.Executable,
 		Acquire:      singleinstance.Acquire,
 		ShowError:    showError,
+		ShowResult:   showResult,
 		EditSettings: newSettingsEditor(),
 		RunTray:      runTray,
 	}))
@@ -30,6 +31,12 @@ func main() {
 // could open, with no dependency beyond the standard library.
 func showError(title, text string) {
 	messageBox(0, title, text, 0x10) // MB_OK | MB_ICONERROR
+}
+
+// showResult surfaces the Exit IP Test outcome (or its readable failure) in a
+// visible box, the same dependency-free way as showError.
+func showResult(text string) {
+	messageBox(0, "Exit IP Test", text, 0x40) // MB_OK | MB_ICONINFORMATION
 }
 
 func messageBox(owner uintptr, title, text string, flags uintptr) uintptr {
@@ -70,12 +77,14 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		start.Disable()
 		stop := systray.AddMenuItem("Stop", "Stop the Bridge")
 		settings := systray.AddMenuItem("Settings…", "Edit Listeners and Upstream")
+		exitIPTest := systray.AddMenuItem("Exit IP Test", "Show the public egress IP through the Bridge")
 		exit := systray.AddMenuItem("Exit", "Stop the Bridge and exit")
 		commands := make(chan trayapp.Command)
 		go func() {
 			// While a Probe is in flight, retain the most recent explicit request.
 			var send chan<- trayapp.Command
 			var openSettings chan<- trayapp.Command // opening the editor must not overwrite a pending Stop
+			var testRequest chan<- trayapp.Command  // neither must an Exit IP Test click
 			var next trayapp.Command
 			for {
 				select {
@@ -93,6 +102,10 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					openSettings = commands
 				case openSettings <- trayapp.Settings:
 					openSettings = nil
+				case <-exitIPTest.ClickedCh:
+					testRequest = commands
+				case testRequest <- trayapp.ExitIPTest:
+					testRequest = nil
 				case send <- next:
 					send = nil
 				}

@@ -229,3 +229,20 @@ func TestValidateHostSyntaxWithoutProbingAvailability(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectAddressMapsWildcardBindsToLoopback(t *testing.T) {
+	// Windows rejects connect() to a wildcard bind address (#25). Only the
+	// self-connect destination changes; the Listener binds what Config says.
+	for _, tc := range []struct{ in, want string }{
+		{"0.0.0.0:8118", "127.0.0.1:8118"},
+		{"[::]:8118", "[::1]:8118"},
+		{"127.0.0.1:8118", "127.0.0.1:8118"},
+		{"[::1]:8118", "[::1]:8118"},
+		{"192.0.2.1:8118", "192.0.2.1:8118"},
+		{"localhost:8118", "localhost:8118"},
+	} {
+		if got := ConnectAddress(tc.in); got != tc.want {
+			t.Errorf("ConnectAddress(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
