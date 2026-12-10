@@ -1,43 +1,62 @@
-"""Tests for scripts/make_icons.py and the bundled bridge.ico (issue #68).
+"""Tests for scripts/make_icons.py and the Go tray icon set (issues #68, #90).
 
-The maintainer tool generates into a tmp dir (monkeypatched ASSETS); the
-committed asset is pinned through the same importlib.resources mechanism
-the tray uses for its PNGs. No repo file is written by these tests.
+Tooling suite: self-contained, no application import. The generator writes
+into a tmp dir (monkeypatched ASSETS); regeneration is pinned byte-identical
+to the committed Go assets the portable tray embeds. Those embedded assets --
+not the generator's own table -- are the external contract, so dropping a
+glyph from the generator fails the set comparison. Byte-identity holds for
+the Pillow pinned in uv.lock. No repo file is written by these tests.
 """
 
 import importlib.util
 import io
 from collections import Counter
-from importlib import resources
 from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
 
-from socks_http_bridge.health import BridgeState
-from socks_http_bridge.tray import STATE_COLORS
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
     "make_icons", REPO_ROOT / "scripts" / "make_icons.py")
 assert _spec is not None and _spec.loader is not None
 make_icons = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(make_icons)
 
+GO_ASSETS = REPO_ROOT / "go" / "internal" / "trayapp" / "assets"
+# The embedded Go assets are the external truth, not the generator's table.
+EMBEDDED = sorted(p.name for p in GO_ASSETS.glob("*.ico"))
 ICO_SIZES = {(s, s) for s in (16, 24, 32, 48, 64, 128, 256)}
-GREEN = (*STATE_COLORS[BridgeState.RUNNING], 255)
+# Bridge State colours pinned literally, independent of the generator and of
+# the Python STATE_COLORS the tooling must not import.
+STATE_RGB = {"bridge": (0, 160, 0), "stopped": (128, 128, 128),
+             "degraded": (230, 160, 0), "error": (200, 0, 0)}
+GREEN = (*STATE_RGB["bridge"], 255)
 
 
-def test_main_generates_pngs_and_multi_size_bridge_ico(
+def test_glyphs_match_the_bridge_state_colours() -> None:
+    # The self-contained table must stay the canonical Bridge State colours.
+    assert make_icons.GLYPHS == STATE_RGB
+
+
+def test_main_writes_the_go_glyph_set(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(make_icons, "ASSETS", tmp_path)
     make_icons.main()
-    for state in BridgeState:
-        assert (tmp_path / f"icon-{state.name.lower()}.png").is_file()
-    ico = tmp_path / "bridge.ico"
-    assert ico.is_file()
-    with Image.open(ico) as img:
-        assert ICO_SIZES <= set(img.info["sizes"])
+    assert sorted(p.name for p in tmp_path.glob("*.ico")) == EMBEDDED
+    for name in EMBEDDED:
+        with Image.open(tmp_path / name) as img:
+            assert ICO_SIZES <= set(img.info["sizes"])
+
+
+def test_regeneration_matches_embedded_go_assets(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regenerating reproduces exactly the assets the Go edition embeds.
+    monkeypatch.setattr(make_icons, "ASSETS", tmp_path)
+    make_icons.main()
+    for name in EMBEDDED:
+        assert (tmp_path / name).read_bytes() == \
+            (GO_ASSETS / name).read_bytes(), name
 
 
 def test_scaled_glyph_keeps_base_geometry() -> None:
@@ -61,8 +80,7 @@ def test_scaled_glyph_keeps_base_geometry() -> None:
 
 
 def test_bundled_bridge_ico_is_running_green_multi_size() -> None:
-    data = (resources.files("socks_http_bridge")
-            .joinpath("assets", "bridge.ico").read_bytes())
+    data = (GO_ASSETS / "bridge.ico").read_bytes()
     with Image.open(io.BytesIO(data)) as img:
         assert ICO_SIZES <= set(img.info["sizes"])
         big = img.convert("RGBA")  # the native 256 px entry
@@ -80,8 +98,8 @@ def test_bundled_bridge_ico_is_running_green_multi_size() -> None:
     assert len(opaque) >= 30, "glyph too thin to read at 16 px"
     # LANCZOS shifts edge pixels; the dominant colour must still be
     # nearest to Running green (same idiom as the tray icon pins).
-    palette = {state: (*rgb, 255) for state, rgb in STATE_COLORS.items()}
+    palette = {name: (*rgb, 255) for name, rgb in STATE_RGB.items()}
     dominant = Counter(opaque).most_common(1)[0][0]
     nearest = min(palette, key=lambda s: sum(
         (a - b) ** 2 for a, b in zip(dominant, palette[s][:3])))
-    assert nearest is BridgeState.RUNNING
+    assert nearest == "bridge"
