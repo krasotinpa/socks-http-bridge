@@ -188,8 +188,11 @@ build the release-candidate ZIP with
 - `go/scripts/build_portable.py` — portable ZIP builder; the version comes
   from `pyproject.toml`.
 - `go/testdata/` — fixtures for the isolated-ZIP CI driver.
-- `go/tests/` — hermetic Python tooling tests (builder, CI driver, icons).
+- `go/tests/` — hermetic Python tooling tests (builder, CI driver, icons,
+  icon resource).
 - `scripts/make_icons.py` — tray icon generator for the Go assets.
+- `scripts/make_syso.py` — Win32 icon resource generator; writes the
+  committed `go/cmd/bridge-tray/rsrc_windows_amd64.syso` from `bridge.ico`.
 - `pyproject.toml` — dev-only tooling manifest; the single version source.
 - `docs/adr/` — architecture decision records.
 - `GLOSSARY.md` — domain language.
