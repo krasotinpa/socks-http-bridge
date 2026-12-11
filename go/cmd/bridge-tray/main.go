@@ -91,8 +91,7 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			return
 		case <-ready:
 		}
-		previousTip := trayapp.Tooltip(initial)
-		systray.SetTooltip(previousTip)
+		setTrayTip(trayapp.Tooltip(initial))
 		state := systray.AddMenuItem(initial.Label(), "Bridge State")
 		var rows []*systray.MenuItem
 		addRow := func(line string) {
@@ -159,14 +158,15 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		defer ticks.Stop()
 		var previous trayapp.Status
 		serve(ctx, ticks.C, commands, func(s trayapp.Status) {
-			// Refresh the hover text whenever any endpoint detail changes,
-			// even if the aggregate Bridge State stays the same.
-			if tip := trayapp.Tooltip(s); tip != previousTip {
-				systray.SetTooltip(tip)
-				previousTip = tip
-			}
+			// Deliver the hover text ourselves with a correctly sized
+			// NOTIFYICONDATAW (issue #103): systray.SetTooltip caps at 64
+			// UTF-16 units. Re-deliver on every refresh so the tip also
+			// survives an Explorer restart, which re-adds the icon tipless.
+			tip := trayapp.Tooltip(s)
+			setTrayTip(tip)
 			if s.State != previous.State {
 				systray.SetIcon(s.Icon)
+				setTrayTip(tip) // re-deliver after systray's icon modify (#103)
 				state.SetTitle(s.State)
 				if s.State == "Stopped" {
 					stop.Disable()
