@@ -26,15 +26,14 @@ var degradedIcon []byte
 //go:embed assets/error.ico
 var errorIcon []byte
 
-// Endpoint is one endpoint's single observation, rendered both as a menu
-// diagnostic row and as a hover tooltip line.
+// Endpoint is one endpoint's observation, rendered in the log and tooltip.
 type Endpoint struct {
 	Address string
 	Detail  string
 }
 
-// Status is one tray update: the aggregate state, a menu row per endpoint
-// and the typed endpoint snapshot the hover tooltip renders.
+// Status is one tray update: the aggregate state, log diagnostics and
+// the typed endpoint snapshot the hover tooltip renders.
 type Status struct {
 	State       string
 	Icon        []byte
@@ -78,8 +77,7 @@ func probe(ctx context.Context, cfg config.Config, serving func(string) bool) St
 	return s
 }
 
-// diagnostics renders the menu rows from the same observation the tooltip
-// uses; the row text is pinned by the status tests.
+// diagnostics renders the log text from the same observation the tooltip uses.
 func diagnostics(listeners []Endpoint, up Endpoint) []string {
 	rows := make([]string, 0, len(listeners)+1)
 	for _, l := range listeners {

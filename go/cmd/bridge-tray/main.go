@@ -92,17 +92,6 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		case <-ready:
 		}
 		setTrayTip(trayapp.Tooltip(initial))
-		state := systray.AddMenuItem(initial.Label(), "Bridge State")
-		var rows []*systray.MenuItem
-		addRow := func(line string) {
-			row := state.AddSubMenuItem(line, "")
-			row.Disable()
-			rows = append(rows, row)
-		}
-		for _, line := range initial.Diagnostics {
-			addRow(line)
-		}
-		systray.AddSeparator()
 		// Separate menu IDs preserve what was clicked even if a status update is delayed.
 		start := systray.AddMenuItem("Start", "Start the Bridge")
 		start.Disable()
@@ -156,7 +145,7 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 		}()
 		ticks := time.NewTicker(10 * time.Second)
 		defer ticks.Stop()
-		var previous trayapp.Status
+		var previousState string
 		serve(ctx, ticks.C, commands, func(s trayapp.Status) {
 			// Deliver the hover text ourselves with a correctly sized
 			// NOTIFYICONDATAW (issue #103): systray.SetTooltip caps at 64
@@ -164,10 +153,9 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 			// survives an Explorer restart, which re-adds the icon tipless.
 			tip := trayapp.Tooltip(s)
 			setTrayTip(tip)
-			if s.State != previous.State {
+			if s.State != previousState {
 				systray.SetIcon(s.Icon)
 				setTrayTip(tip) // re-deliver after systray's icon modify (#103)
-				state.SetTitle(s.State)
 				if s.State == "Stopped" {
 					stop.Disable()
 					start.Enable()
@@ -176,18 +164,7 @@ func runTray(initial trayapp.Status, serve trayapp.Session) error {
 					stop.Enable()
 				}
 			}
-			for len(rows) > len(s.Diagnostics) {
-				rows[len(rows)-1].Remove()
-				rows = rows[:len(rows)-1]
-			}
-			for i, line := range s.Diagnostics {
-				if i == len(rows) {
-					addRow(line)
-				} else if i >= len(previous.Diagnostics) || previous.Diagnostics[i] != line {
-					rows[i].SetTitle(line)
-				}
-			}
-			previous = s
+			previousState = s.State
 		})
 	}()
 	systray.Run(func() { close(ready) }, cancel)

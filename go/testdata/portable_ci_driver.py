@@ -39,20 +39,9 @@ from targets import EchoTarget, RecordingHttpTarget
 
 # --- Pure helpers (unit-tested headlessly in go/tests) ---
 
-def menu_ids(listener_count: int) -> dict[str, int]:
-    """Tray command IDs for a launch with listener_count Listeners.
-
-    main.go builds: state item (1), one disabled row per initial
-    diagnostic (listener_count listeners + 1 upstream), a separator,
-    then Start, Stop, Settings, Exit IP Test, Open Log, About, Exit.
-    fyne.io/systray assigns sequential IDs in creation order (pinned by
-    go.mod); later diagnostic rows only append IDs, so these command IDs
-    stay stable for the process lifetime.
-    """
-    base = 1 + (listener_count + 1) + 1  # state + rows + separator
-    return {"start": base + 1, "stop": base + 2, "settings": base + 3,
-            "exit_ip": base + 4, "open_log": base + 5, "about": base + 6,
-            "exit": base + 7}
+# systray assigns sequential IDs starting at 1 in main.go's creation order.
+MENU_IDS = {"start": 1, "stop": 2, "settings": 3, "exit_ip": 4,
+            "open_log": 5, "about": 6, "exit": 7}
 
 
 _STATE_RE = re.compile(r"Bridge State: (\w+);")
@@ -548,7 +537,6 @@ def scenario_tunnel(args, ev: Evidence) -> None:
         healthy = reserve_port()
         write_config(d, [f"127.0.0.1:{healthy}", f"127.0.0.1:{held}"],
                      f"127.0.0.1:{up.address[1]}")
-        ids = menu_ids(2)
         p = launch(d / "bridge-tray.exe", cwd)
         socks: list[socket.socket] = []
         try:
@@ -576,20 +564,20 @@ def scenario_tunnel(args, ev: Evidence) -> None:
             wait_state(d, p, "Running")
             assert exchange(t, b"tunnel-ping-3") == b"tunnel-ping-3"
             ev.note("recovery to Running kept the same healthy tunnel socket")
-            click_menu(p.pid, ids["stop"])
+            click_menu(p.pid, MENU_IDS["stop"])
             wait_state(d, p, "Stopped")
             assert not port_open(("127.0.0.1", healthy))
             assert tunnel_dropped(t)
             assert p.poll() is None
             ev.note("Stop closed listeners and dropped the tunnel; process alive")
-            click_menu(p.pid, ids["start"])
+            click_menu(p.pid, MENU_IDS["start"])
             wait_state(d, p, "Running")
             assert port_open(("127.0.0.1", healthy))
             t2 = connect_tunnel(("127.0.0.1", healthy), "tunnel.invalid:443")
             socks.append(t2)
             assert exchange(t2, b"tunnel-ping-4") == b"tunnel-ping-4"
             ev.note("Start re-bound listeners and served a fresh tunnel")
-            click_menu(p.pid, ids["exit"])
+            click_menu(p.pid, MENU_IDS["exit"])
             assert p.wait(timeout=30) == 0
             assert "Exit requested; releasing the tray guard" in read_log(d)
             ev.note("Exit released the guard and exited 0")
@@ -613,13 +601,12 @@ def scenario_settings(args, ev: Evidence) -> None:
                          routes={"settings.invalid": echo.address}) as up:
         p0 = reserve_port()
         write_config(d, [f"127.0.0.1:{p0}"], f"127.0.0.1:{up.address[1]}")
-        ids = menu_ids(1)
         p = launch(d / "bridge-tray.exe", cwd)
         socks: list[socket.socket] = []
         try:
             wait_state(d, p, "Running")
             cfg0 = (d / "config.json").read_bytes()
-            click_menu(p.pid, ids["settings"])
+            click_menu(p.pid, MENU_IDS["settings"])
             dlg = wait_for("Settings dialog", lambda: settings_dialog(p.pid), 30)
             assert control_text(dlg, LISTENERS_ID) == f"127.0.0.1:{p0}"
             assert control_text(dlg, UPSTREAM_ID) == f"127.0.0.1:{up.address[1]}"
@@ -635,7 +622,7 @@ def scenario_settings(args, ev: Evidence) -> None:
             assert (d / "config.json").read_bytes() == cfg0
             assert port_open(("127.0.0.1", p0))
             ev.note("Apply with unchanged Config is a no-op (no confirm/restart)")
-            click_menu(p.pid, ids["settings"])
+            click_menu(p.pid, MENU_IDS["settings"])
             dlg = wait_for("Settings reopen after no-op",
                            lambda: settings_dialog(p.pid), 30)
 
@@ -683,7 +670,7 @@ def scenario_settings(args, ev: Evidence) -> None:
             t = connect_tunnel(("127.0.0.1", p0), "settings.invalid:443")
             socks.append(t)
             assert exchange(t, b"settings-before") == b"settings-before"
-            click_menu(p.pid, ids["settings"])
+            click_menu(p.pid, MENU_IDS["settings"])
             dlg = wait_for("Settings reopen", lambda: settings_dialog(p.pid), 30)
             set_control_text(dlg, LISTENERS_ID, f"127.0.0.1:{p1}")
             post_click(dlg, APPLY_ID)
@@ -716,10 +703,10 @@ def scenario_settings(args, ev: Evidence) -> None:
                     "dropped the old Tunnel")
 
             # Apply while Stopped: save without binding or confirmation.
-            click_menu(p.pid, ids["stop"])
+            click_menu(p.pid, MENU_IDS["stop"])
             wait_state(d, p, "Stopped")
             assert not port_open(("127.0.0.1", p1))
-            click_menu(p.pid, ids["settings"])
+            click_menu(p.pid, MENU_IDS["settings"])
             dlg = wait_for("Settings while stopped",
                            lambda: settings_dialog(p.pid), 30)
             p2 = reserve_port()
@@ -735,13 +722,13 @@ def scenario_settings(args, ev: Evidence) -> None:
             ev.note("Apply while Stopped saved Config without binding/confirmation")
 
             # Start uses the saved Config.
-            click_menu(p.pid, ids["start"])
+            click_menu(p.pid, MENU_IDS["start"])
             wait_state(d, p, "Running")
             assert port_open(("127.0.0.1", p2))
             assert b"portable-settings-ok" in http_get(("127.0.0.1", p2),
                                                        "fixture.invalid")
             ev.note("Start after stopped-Apply serves the saved Listener")
-            click_menu(p.pid, ids["exit"])
+            click_menu(p.pid, MENU_IDS["exit"])
             assert p.wait(timeout=30) == 0
             ev.note("Exit exited 0")
         finally:
@@ -762,7 +749,6 @@ def scenario_guard(args, ev: Evidence) -> None:
             FakeUpstream(origin.address) as up:
         p0 = reserve_port()
         write_config(da, [f"127.0.0.1:{p0}"], f"127.0.0.1:{up.address[1]}")
-        ids = menu_ids(1)
         a = launch(da / "bridge-tray.exe", cwd)
         try:
             wait_state(da, a, "Running")
@@ -814,7 +800,7 @@ def scenario_guard(args, ev: Evidence) -> None:
             ev.note("incumbent untouched (Config bytes, Listener, forwarding); "
                     "second instance created no state")
             # Exit releases the guard; a fresh instance can acquire it.
-            click_menu(a.pid, ids["exit"])
+            click_menu(a.pid, MENU_IDS["exit"])
             assert a.wait(timeout=30) == 0
             ev.note("incumbent Exit released the session guard")
             write_config(db, [f"127.0.0.1:{p0}"], f"127.0.0.1:{up.address[1]}")
@@ -823,7 +809,7 @@ def scenario_guard(args, ev: Evidence) -> None:
                 wait_state(db, c, "Running")
                 assert port_open(("127.0.0.1", p0))
                 ev.note("after Exit a new instance acquired the guard and serves")
-                click_menu(c.pid, ids["exit"])
+                click_menu(c.pid, MENU_IDS["exit"])
                 assert c.wait(timeout=30) == 0
             finally:
                 if c.poll() is None:
