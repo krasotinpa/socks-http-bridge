@@ -53,6 +53,17 @@ which documents the same rules in more detail.
    Put a summary of what ran and how it ended in the PR body.
 5. **Open the PR against `main`.** Merging stays with the maintainer.
 
+The tray exe carries the brand glyph as a Win32 icon resource:
+`go/cmd/bridge-tray/rsrc_windows_amd64.syso` is committed, and the Go linker
+embeds it into every build (local, CI, portable ZIP), so a shortcut with
+`IconLocation=<exe>,0` shows the Bridge icon with no sidecar `.ico`. The
+resource is generated from `go/internal/trayapp/assets/bridge.ico` — the
+single source of truth — by `uv run python scripts/make_syso.py` (pure
+stdlib, no resource compiler). After changing the icon asset (via
+`scripts/make_icons.py`), regenerate the resource and update the pinned
+SHA-256 literals in `go/tests/test_make_syso.py` and
+`go/internal/trayapp/icon_test.go`.
+
 ## Scope of a change
 
 - The smallest change that fully solves the task: reuse what exists, no
