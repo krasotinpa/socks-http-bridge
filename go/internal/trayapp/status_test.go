@@ -54,7 +54,7 @@ func TestNoBoundListenerIsErrorEvenWhenUpstreamAnswers(t *testing.T) {
 	checkGlyph(t, s.Icon, color.NRGBA{200, 0, 0, 255})
 }
 
-func TestSnapshotsCarryTypedEndpointsForMenuAndTooltip(t *testing.T) {
+func TestSnapshotsCarryTypedEndpointsForLogAndTooltip(t *testing.T) {
 	u := freeAddress(t) // nothing answers there: the probe must report unreachable
 	cfg := config.Config{Listeners: []string{"127.0.0.1:8118", "127.0.0.1:8119"}, Upstream: u}
 	s := probe(context.Background(), cfg, func(addr string) bool { return addr == "127.0.0.1:8118" })
@@ -78,7 +78,7 @@ func TestSnapshotsCarryTypedEndpointsForMenuAndTooltip(t *testing.T) {
 	if !reflect.DeepEqual(p.Listeners, wantListeners) || p.State != "" {
 		t.Fatalf("idle Listeners = %v state %q, want %v and no measured state", p.Listeners, p.State, wantListeners)
 	}
-	// One observation, two renderings: the menu rows keep their exact text.
+	// One observation, two renderings: the log diagnostics keep their exact text.
 	wantRows := []string{
 		"Listener 127.0.0.1:8118 — serving",
 		"Listener 127.0.0.1:8119 — failed to bind",

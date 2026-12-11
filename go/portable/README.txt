@@ -49,10 +49,10 @@ Start
    An opening failure shows a visible error. Tray menu -> About... shows
    the build version, the MIT license and the project URL. Both actions
    also work while the Bridge is Stopped and change no Config or traffic.
-6. Hover the tray icon for the Bridge State and a colored dot per
-   Listener address and the Upstream: green serving/reachable, red
-   failed to bind/unreachable, white inactive/not probed. The full
-   details stay in the menu under the Bridge State item.
+6. Hover the tray icon for the Bridge State and colored status dots:
+   green serving/reachable, red failed to bind/unreachable, white
+   inactive/not probed. The tooltip can omit Listener rows to fit
+   Windows' limit. Use Open Log for the full endpoint diagnostics.
 
 Only one Bridge runs per Windows session. If another Bridge already
 holds the tray (for example a Python install you have not migrated

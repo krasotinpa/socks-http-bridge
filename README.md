@@ -23,8 +23,9 @@ any VPN that provides a local SOCKS5 proxy.
 - One `bridge-tray.exe` process, no console; tray icon shows the Bridge State:
   green — Running, amber — Degraded (a Listener could not bind, the others
   serve), grey — Stopped, red — Error (no Listener bound or Upstream
-  unreachable). Hover the icon for per-Listener and Upstream status.
-- Tray menu: Bridge State with per-Listener and Upstream lines, Start/Stop,
+  unreachable). Hover the icon for Listener and Upstream status; if Windows'
+  tooltip limit hides some details, use Open Log for the full diagnostics.
+- Tray menu: Start/Stop,
   Settings… (multiple Listeners, SOCKS5 Upstream, Apply on the fly),
   Exit IP Test (public IP, country, city, ASN/org), Open Log, About…
   (version, license, project URL), Exit.
